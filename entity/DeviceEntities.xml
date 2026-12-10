@@ -187,6 +187,8 @@ along with this software (see the LICENSE.md file). If not, see
             <moqui.basic.Enumeration enumId="DCntDeviceDescription" enumTypeId="DeviceContentType" parentEnumId="DCntSpecification" description="Machine-readable Device Description"/>
             <moqui.basic.Enumeration enumId="DCntGsdml" enumTypeId="DeviceContentType" parentEnumId="DCntDeviceDescription" description="PROFINET GSDML Device Description"/>
             <moqui.basic.Enumeration enumId="DCntEipEds" enumTypeId="DeviceContentType" parentEnumId="DCntDeviceDescription" description="EtherNet/IP EDS Device Description"/>
+            <moqui.basic.Enumeration enumId="DCntEtherCatEsi" enumTypeId="DeviceContentType" parentEnumId="DCntDeviceDescription" description="EtherCAT ESI XML Device Description"/>
+            <moqui.basic.Enumeration enumId="DCntOpcUaNodeSet" enumTypeId="DeviceContentType" parentEnumId="DCntDeviceDescription" description="OPC UA NodeSet XML Device Description"/>
 
             <moqui.basic.Enumeration description="Firmware" enumId="DCntFirmware" enumTypeId="DeviceContentType"/>
             <moqui.basic.Enumeration description="Software Application" enumId="DCntSoftwareApplication" enumTypeId="DeviceContentType"/>
