@@ -71,7 +71,7 @@ module.exports = {
             logPagination: { page: 1, rowsPerPage: 20, rowsNumber: 0 },
             rangeOptions: [{ label: 'Last hour', value: '1h' }, { label: 'Last 24 hours', value: '24h' }, { label: 'Last 7 days', value: '7d' },
                 { label: 'Last 30 days', value: '30d' }, { label: 'Last year', value: '365d' }, { label: 'All', value: 'all' }],
-            refreshOptions: [{ label: 'Off', value: '0' }, { label: 'Every 10 seconds', value: '10' }, { label: 'Every 30 seconds', value: '30' },
+            refreshOptions: [{ label: 'Off', value: '0' }, { label: 'Every 5 seconds', value: '5' }, { label: 'Every 10 seconds', value: '10' }, { label: 'Every 30 seconds', value: '30' },
                 { label: 'Every minute', value: '60' }, { label: 'Every 5 minutes', value: '300' }],
             logColumns: [
                 { name: 'observedText', label: 'Observed', field: 'observedText', align: 'left' },
@@ -88,7 +88,7 @@ module.exports = {
         screenPath() { return this.mScreen ? this.mScreen.path : this.$root.basePath + '/' + this.$root.currentPathList.join('/'); },
         screenParameters() { return (this.mScreen && this.mScreen.parameters) || this.$root.currentParameters || {}; },
         deviceId() { return this.screenParameters.deviceId; },
-        refreshSeconds() { const seconds = Number(this.refresh); return seconds > 0 ? Math.max(10, seconds) : 0; },
+        refreshSeconds() { const seconds = Number(this.refresh); return seconds > 0 ? Math.max(5, seconds) : 0; },
         refreshLabel() { const option = this.refreshOptions.find((item) => item.value === this.refresh); return option ? option.label.replace('Every ', '') : ''; },
         mutedClass() { return this.$q.dark.isActive ? 'text-grey-5' : 'text-grey-7'; },
         // a text parameter's values, newest first
@@ -155,7 +155,7 @@ module.exports = {
         const params = this.screenParameters;
         if (params.parameterId) this.parameterId = params.parameterId;
         if (params.range) this.range = params.range;
-        if (Number(params.refresh) > 0) this.refresh = String(Math.max(10, Number(params.refresh)));
+        if (Number(params.refresh) > 0) this.refresh = String(Math.max(5, Number(params.refresh)));
         this.load();
         this.setRefresh();
     },
