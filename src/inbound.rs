@@ -397,7 +397,7 @@ fn persist(
         if logging
             && (stamped && exists(ef, target, &[parameter_key.clone(), ("observedDate", date.clone())])?
                 || match sequence {
-                    Some(n) => exists(ef, target, &[parameter_key, ("sequenceNum", Value::Decimal(n))])?,
+                    Some(n) => exists(ef, target, &[parameter_key.clone(), ("sequenceNum", Value::Decimal(n))])?,
                     None => false,
                 })
         {
@@ -405,6 +405,12 @@ fn persist(
             return Ok(Outcome::Duplicate);
         }
         if logging {
+            let mut date = date;
+            if !stamped {
+                while exists(ef, target, &[parameter_key.clone(), ("observedDate", date.clone())])? {
+                    date = next_microsecond(&date)?;
+                }
+            }
             let mut log = ef.make_value(target)?;
             log.set_sequenced_id_primary(ef)?;
             log.set("parameterId", Value::string(id));
@@ -459,6 +465,16 @@ fn micros(v: &Value) -> Option<i64> {
     match v {
         Value::Timestamp(t) => Some(t.as_microsecond()),
         _ => None,
+    }
+}
+
+fn next_microsecond(v: &Value) -> Result<Value, Error> {
+    match v {
+        Value::Timestamp(t) => t
+            .checked_add(std::time::Duration::from_micros(1))
+            .map(Value::Timestamp)
+            .map_err(|e| Error::new(format!("Timestamp overflow: {e}"))),
+        _ => Err(Error::new("observedDate must be a timestamp")),
     }
 }
 
@@ -732,17 +748,19 @@ impl<'a> Planner<'a> {
         let kind = self.kind(&definition_id)?;
         let (field, typed) = typed_value(sample, value, kind, item_width(item.as_ref()), self.plc_log)?;
         if self.logging {
-            let time_key = (id.to_string(), micros(&date).unwrap_or_default());
+            let mut date = date;
+            let mut time_key = (id.to_string(), micros(&date).unwrap_or_default());
             let sequence_key = sequence.map(|n| (id.to_string(), i64::try_from(n).unwrap_or_default()));
             if stamped && self.log_times.contains(&time_key)
                 || sequence_key.as_ref().is_some_and(|k| self.log_sequences.contains(k))
             {
                 return Ok(Outcome::Duplicate);
             }
-            if self.log_times.contains(&time_key) {
-                return Err(Error::new(
-                    "A ParameterLog of this parameter already exists at this time",
-                ));
+            if !stamped {
+                while self.log_times.contains(&time_key) {
+                    date = next_microsecond(&date)?;
+                    time_key.1 = micros(&date).unwrap_or_default();
+                }
             }
             let sequence_num = match sequence {
                 Some(n) => {
@@ -957,7 +975,7 @@ pub fn store_samples(
                     .iter()
                     .enumerate()
                     .map(|(i, sample)| {
-                        single.run(TransactionAttribute::IgnoreSuspend, None, || {
+                        single.run(TransactionAttribute::ForceNew, None, || {
                             persist(&ef, &request, sample, plc_log, offset + i)
                         })
                     })

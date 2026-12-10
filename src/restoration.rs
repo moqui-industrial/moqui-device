@@ -147,10 +147,7 @@ pub fn record(ec: &ExecutionContext, _: &ServiceInfo<'_>, params: &Parameters) -
     let name = text(params, "requestName").ok_or_else(|| Error::new("requestName is required"))?;
     let status = text(params, "status").unwrap_or_default();
     let factory = factory(ec)?;
-    let mut state = factory
-        .state
-        .lock()
-        .map_err(|_| Error::new("Subscription state lock poisoned"))?;
+    let mut state = moqui_lib::sync::lock(&factory.state);
     match text(params, "requestTypeEnumId").as_deref() {
         Some("DrtUnsubscribe") if status == "completed" => {
             if let Some(parent) = text(params, "parentRequestName") {
@@ -183,6 +180,9 @@ pub fn start(ec: &ExecutionContext, _: &ServiceInfo<'_>, params: &Parameters) ->
     if moqui_core::context::conf_env::setting("moqui-device@gateway-restore-subscriptions") == "false" {
         out.insert("startedRequestNames".into(), list(started));
         out.insert("failedRequestNames".into(), list(failed));
+        out.insert("pendingRequestNames".into(), list(Vec::<String>::new()));
+        out.insert("stoppedRequestNames".into(), list(Vec::<String>::new()));
+        out.insert("discoveryError".into(), Value::Null);
         return Ok(out);
     }
     let factory = factory(ec)?;
@@ -208,7 +208,7 @@ pub fn start(ec: &ExecutionContext, _: &ServiceInfo<'_>, params: &Parameters) ->
                     .collect::<BTreeSet<_>>(),
                 _ => BTreeSet::new(),
             };
-            let mut state = lock(&factory)?;
+            let mut state = moqui_lib::sync::lock(&factory.state);
             state.requests.retain(|name, _| names.contains(name));
             state.stopped.retain(|name| names.contains(name));
             for name in names {
@@ -227,7 +227,7 @@ pub fn start(ec: &ExecutionContext, _: &ServiceInfo<'_>, params: &Parameters) ->
     };
     let now = Instant::now();
     let candidates = {
-        let state = lock(&factory)?;
+        let state = moqui_lib::sync::lock(&factory.state);
         state
             .requests
             .iter()
@@ -248,7 +248,7 @@ pub fn start(ec: &ExecutionContext, _: &ServiceInfo<'_>, params: &Parameters) ->
             ),
             Err(error) => (String::new(), error.to_string()),
         };
-        let mut state = lock(&factory)?;
+        let mut state = moqui_lib::sync::lock(&factory.state);
         let Some(attempts) = state.requests.get_mut(&name) else {
             continue; // ended meanwhile
         };
@@ -291,7 +291,7 @@ pub fn start(ec: &ExecutionContext, _: &ServiceInfo<'_>, params: &Parameters) ->
             }
         }
     }
-    let state = lock(&factory)?;
+    let state = moqui_lib::sync::lock(&factory.state);
     out.insert("startedRequestNames".into(), list(started));
     out.insert("failedRequestNames".into(), list(failed));
     out.insert(
@@ -310,13 +310,6 @@ pub fn start(ec: &ExecutionContext, _: &ServiceInfo<'_>, params: &Parameters) ->
         discovery_error.map(Value::string).unwrap_or(Value::Null),
     );
     Ok(out)
-}
-
-fn lock(factory: &DeviceSubscriptionsFactory) -> Result<std::sync::MutexGuard<'_, Restoration>, Error> {
-    factory
-        .state
-        .lock()
-        .map_err(|_| Error::new("Subscription state lock poisoned"))
 }
 
 #[cfg(test)]

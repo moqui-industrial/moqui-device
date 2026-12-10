@@ -70,7 +70,12 @@ pub(crate) fn normalize_pose_vector(value: &Value, field_name: &str) -> Result<V
         .map(|(index, value)| match value {
             Value::I32(number) => Ok(f64::from(*number)),
             Value::I64(number) => Ok(*number as f64),
-            Value::F64(number) => Ok(*number),
+            Value::F64(number) => {
+                if !number.is_finite() {
+                    return Err(format!("{field_name}[{index}] must be a finite number."));
+                }
+                Ok(*number)
+            }
             Value::Decimal(number) => number
                 .to_string()
                 .parse::<f64>()
@@ -176,13 +181,19 @@ fn text_argument<'a>(arguments: &'a [Value], index: usize, name: &str) -> Result
 }
 
 fn size_argument(value: Option<&Value>) -> Result<Option<usize>, Error> {
+    let invalid = || Error::new("minSize must be a non-negative integer");
     match value {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::I32(size)) => Ok(usize::try_from(*size).ok()),
-        Some(Value::I64(size)) => Ok(usize::try_from(*size).ok()),
-        Some(Value::F64(size)) if size.is_finite() && *size >= 0.0 => Ok(Some(*size as usize)),
-        Some(Value::Decimal(size)) => Ok(size.to_string().parse::<f64>().ok().map(|size| size as usize)),
-        Some(_) => Err(Error::new("minSize must be a number")),
+        Some(Value::I32(size)) => usize::try_from(*size).map(Some).map_err(|_| invalid()),
+        Some(Value::I64(size)) => usize::try_from(*size).map(Some).map_err(|_| invalid()),
+        Some(Value::F64(size)) if size.is_finite() && *size >= 0.0 && size.fract() == 0.0 => {
+            if *size > usize::MAX as f64 {
+                return Err(invalid());
+            }
+            Ok(Some(*size as usize))
+        }
+        Some(Value::Decimal(size)) if size.fract().is_zero() => usize::try_from(*size).map(Some).map_err(|_| invalid()),
+        Some(_) => Err(invalid()),
     }
 }
 
@@ -216,15 +227,13 @@ pub struct Sessions {
 impl Sessions {
     fn clear(&self) {
         #[cfg(feature = "onnx")]
-        if let Ok(mut entries) = self.entries.lock() {
-            entries.clear();
-        }
+        moqui_lib::sync::lock(&self.entries).clear();
     }
 
     fn count(&self) -> usize {
         #[cfg(feature = "onnx")]
         {
-            self.entries.lock().map(|entries| entries.len()).unwrap_or(0)
+            moqui_lib::sync::lock(&self.entries).len()
         }
         #[cfg(not(feature = "onnx"))]
         {
@@ -303,10 +312,7 @@ mod onnx {
             .display()
             .to_string();
         let fingerprint = fingerprint(path)?;
-        let mut entries = sessions
-            .entries
-            .lock()
-            .map_err(|_| "the ONNX session registry is poisoned".to_string())?;
+        let mut entries = moqui_lib::sync::lock(&sessions.entries);
         if !entries.get(&key).is_some_and(|entry| entry.fingerprint == fingerprint) {
             let session = load(path)?;
             let max = moqui_core::context::conf_env::setting("moqui-device@onnx-session-cache-max")
@@ -427,7 +433,7 @@ mod onnx {
         match resource.file_path().filter(|path| path.is_file()) {
             Some(path) => {
                 let session = cached(sessions, path)?;
-                let mut session = session.lock().map_err(|_| "the ONNX session is poisoned".to_string())?;
+                let mut session = moqui_lib::sync::lock(&session);
                 run(&mut session, input)
             }
             None => run(&mut copied(ec, location)?, input),

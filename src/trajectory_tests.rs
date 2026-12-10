@@ -111,3 +111,41 @@ fn the_model_input_is_the_start_pose_then_the_goal_pose() {
     let input = model_input(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[7.0, 8.0, 9.0, 10.0, 11.0, 12.0]);
     assert_eq!(input, (1..=12).map(|value| value as f32).collect::<Vec<_>>());
 }
+
+#[test]
+fn non_finite_pose_and_invalid_min_size_are_rejected() {
+    let bad_nan = pose(&[
+        Value::F64(f64::NAN),
+        Value::I64(0),
+        Value::I64(0),
+        Value::I64(0),
+        Value::I64(0),
+        Value::I64(0),
+    ]);
+    assert_eq!(
+        normalize_pose_vector(&bad_nan, "startPose").unwrap_err(),
+        "startPose[0] must be a finite number."
+    );
+    let bad_inf = pose(&[
+        Value::I64(0),
+        Value::F64(f64::INFINITY),
+        Value::I64(0),
+        Value::I64(0),
+        Value::I64(0),
+        Value::I64(0),
+    ]);
+    assert_eq!(
+        normalize_pose_vector(&bad_inf, "goalPose").unwrap_err(),
+        "goalPose[1] must be a finite number."
+    );
+
+    assert_eq!(size_argument(None).unwrap(), None);
+    assert_eq!(size_argument(Some(&Value::Null)).unwrap(), None);
+    assert_eq!(size_argument(Some(&Value::I32(3))).unwrap(), Some(3));
+    assert_eq!(size_argument(Some(&Value::F64(2.0))).unwrap(), Some(2));
+    assert!(size_argument(Some(&Value::I32(-1))).is_err());
+    assert!(size_argument(Some(&Value::I64(-1))).is_err());
+    assert!(size_argument(Some(&Value::F64(-1.0))).is_err());
+    assert!(size_argument(Some(&Value::F64(1.5))).is_err());
+    assert!(size_argument(Some(&Value::F64(f64::NAN))).is_err());
+}
