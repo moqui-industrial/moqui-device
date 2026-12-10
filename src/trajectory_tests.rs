@@ -138,6 +138,18 @@ fn non_finite_pose_and_invalid_min_size_are_rejected() {
         normalize_pose_vector(&bad_inf, "goalPose").unwrap_err(),
         "goalPose[1] must be a finite number."
     );
+    let bad_str_nan = pose(&[
+        Value::F64(1.0),
+        Value::string("NaN"),
+        Value::I64(0),
+        Value::I64(0),
+        Value::I64(0),
+        Value::I64(0),
+    ]);
+    assert_eq!(
+        normalize_pose_vector(&bad_str_nan, "goalPose").unwrap_err(),
+        "goalPose[1] must be a finite number."
+    );
 
     assert_eq!(size_argument(None).unwrap(), None);
     assert_eq!(size_argument(Some(&Value::Null)).unwrap(), None);
@@ -148,4 +160,5 @@ fn non_finite_pose_and_invalid_min_size_are_rejected() {
     assert!(size_argument(Some(&Value::F64(-1.0))).is_err());
     assert!(size_argument(Some(&Value::F64(1.5))).is_err());
     assert!(size_argument(Some(&Value::F64(f64::NAN))).is_err());
+    assert!(size_argument(Some(&Value::F64(usize::MAX as f64))).is_err());
 }

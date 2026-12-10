@@ -764,8 +764,12 @@ impl<'a> Planner<'a> {
             }
             let sequence_num = match sequence {
                 Some(n) => {
+                    let next_after = n + Decimal::ONE;
                     if let Some(next) = self.next_sequence.get_mut(id) {
-                        *next = (*next).max(n + Decimal::ONE);
+                        *next = (*next).max(next_after);
+                    } else {
+                        let base = next_log_sequence(ef, id)?;
+                        self.next_sequence.insert(id.to_string(), base.max(next_after));
                     }
                     n
                 }
@@ -778,9 +782,10 @@ impl<'a> Planner<'a> {
                     n
                 }
             };
+            let seq_i64 = i64::try_from(sequence_num)
+                .map_err(|_| Error::new("sequenceNum exceeds signed 64-bit bounds"))?;
             self.log_times.insert(time_key);
-            self.log_sequences
-                .insert((id.to_string(), i64::try_from(sequence_num).unwrap_or_default()));
+            self.log_sequences.insert((id.to_string(), seq_i64));
             let mut log = ef.make_value("moqui.math.ParameterLog")?;
             log.set_sequenced_id_primary(ef)?;
             log.set("parameterId", Value::string(id));

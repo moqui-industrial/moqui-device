@@ -85,8 +85,13 @@ pub(crate) fn normalize_pose_vector(value: &Value, field_name: &str) -> Result<V
                 if text.is_empty() {
                     return Err(format!("{field_name}[{index}] must not be empty."));
                 }
-                text.parse::<f64>()
-                    .map_err(|_| format!("{field_name}[{index}] must be numeric, found value '{text}'."))
+                let parsed = text
+                    .parse::<f64>()
+                    .map_err(|_| format!("{field_name}[{index}] must be numeric, found value '{text}'."))?;
+                if !parsed.is_finite() {
+                    return Err(format!("{field_name}[{index}] must be a finite number."));
+                }
+                Ok(parsed)
             }
             other => Err(format!(
                 "{field_name}[{index}] must be numeric, found {}.",
@@ -187,7 +192,7 @@ fn size_argument(value: Option<&Value>) -> Result<Option<usize>, Error> {
         Some(Value::I32(size)) => usize::try_from(*size).map(Some).map_err(|_| invalid()),
         Some(Value::I64(size)) => usize::try_from(*size).map(Some).map_err(|_| invalid()),
         Some(Value::F64(size)) if size.is_finite() && *size >= 0.0 && size.fract() == 0.0 => {
-            if *size > usize::MAX as f64 {
+            if *size >= usize::MAX as f64 {
                 return Err(invalid());
             }
             Ok(Some(*size as usize))
