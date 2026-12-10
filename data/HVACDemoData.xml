@@ -431,28 +431,28 @@ Grant of Patent License.
     <moqui.device.DeviceRule deviceRuleId="HvacCdAhuFanRule" parentRuleId="HvacCdProcessRule" ruleTypeEnumId="DrtApplyConfig" deviceRuleSetId="HvacCivilRules" deviceConfigId="HvacAhuFanConfig" deviceId="HVAC_AHU_FAN" ruleName="Configure AHU fan" priority="30" isEnabled="Y" runDevice="N"/>
 
     <!-- Gateway-facing demo requests. Credentials remain deployment-owned. -->
-    <moqui.device.DeviceRequest requestName="HVAC_DEMO_LiveParametersWrite" deviceId="HVAC_DEMO_PLC" requestTypeEnumId="DrtWrite" purposeEnumId="DrpControl" routerEnumId="DrrMQTTBroker" query="moqui/hvac-demo/parameters/live" onlyChangedParameters="Y"/>
+    <moqui.device.DeviceRequest requestName="HVAC_DEMO_LiveParametersWrite" deviceId="HVAC_DEMO_PLC" requestTypeEnumId="DrtWrite" purposeEnumId="DrpControl" routerEnumId="DrrMQTTBroker" query="liveParamsSub" onlyChangedParameters="Y"/>
     <moqui.device.DeviceRequest requestName="HVAC_DEMO_PlcLogSubscribe" deviceId="HVAC_DEMO_PLC" requestTypeEnumId="DrtSubscribe" purposeEnumId="DrpLogging" routerEnumId="DrrMQTTBroker" query="moqui-plc" description="PLC log subscription of the HVAC demo application"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacTempSetpoint" requestItemName="tempSetpoint" sequenceNum="10" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacTempHysteresis" requestItemName="tempHysteresis" sequenceNum="20" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacTempMin" requestItemName="tempMin" sequenceNum="30" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacTempMax" requestItemName="tempMax" sequenceNum="40" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacRhSetpoint" requestItemName="rhSetpoint" sequenceNum="50" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacRhHysteresis" requestItemName="rhHysteresis" sequenceNum="60" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacRhMin" requestItemName="rhMin" sequenceNum="70" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacRhMax" requestItemName="rhMax" sequenceNum="80" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacDuctTempMin" requestItemName="ductTempMin" sequenceNum="90" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacDuctTempMax" requestItemName="ductTempMax" sequenceNum="100" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacDuctRhMax" requestItemName="ductRhMax" sequenceNum="110" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacSetPointTimeHigh" requestItemName="setPointTimeHigh" sequenceNum="120" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacSetPointTimeLow" requestItemName="setPointTimeLow" sequenceNum="130" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacProcessEstimatedDuration" requestItemName="processEstimatedDuration" sequenceNum="140" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacProcessMinDuration" requestItemName="processMinDuration" sequenceNum="150" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacProcessRemainingDuration" requestItemName="processRemainingDuration" sequenceNum="160" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacEstimatedRuntime" requestItemName="estimatedRuntime" sequenceNum="170" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacMinRuntime" requestItemName="minRuntime" sequenceNum="180" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacEstimatedBreakDuration" requestItemName="estimatedBreakDuration" sequenceNum="190" query="moqui/hvac-demo/parameters/live"/>
-    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacMinBreakDuration" requestItemName="minBreakDuration" sequenceNum="200" query="moqui/hvac-demo/parameters/live"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacTempSetpoint" requestItemName="tempSetpoint" sequenceNum="10" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacTempHysteresis" requestItemName="tempHysteresis" sequenceNum="20" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacTempMin" requestItemName="tempMin" sequenceNum="30" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacTempMax" requestItemName="tempMax" sequenceNum="40" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacRhSetpoint" requestItemName="rhSetpoint" sequenceNum="50" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacRhHysteresis" requestItemName="rhHysteresis" sequenceNum="60" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacRhMin" requestItemName="rhMin" sequenceNum="70" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacRhMax" requestItemName="rhMax" sequenceNum="80" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacDuctTempMin" requestItemName="ductTempMin" sequenceNum="90" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacDuctTempMax" requestItemName="ductTempMax" sequenceNum="100" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacDuctRhMax" requestItemName="ductRhMax" sequenceNum="110" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacSetPointTimeHigh" requestItemName="setPointTimeHigh" sequenceNum="120" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacSetPointTimeLow" requestItemName="setPointTimeLow" sequenceNum="130" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacProcessEstimatedDuration" requestItemName="processEstimatedDuration" sequenceNum="140" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacProcessMinDuration" requestItemName="processMinDuration" sequenceNum="150" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacProcessRemainingDuration" requestItemName="processRemainingDuration" sequenceNum="160" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacEstimatedRuntime" requestItemName="estimatedRuntime" sequenceNum="170" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacMinRuntime" requestItemName="minRuntime" sequenceNum="180" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacEstimatedBreakDuration" requestItemName="estimatedBreakDuration" sequenceNum="190" query="liveParamsSub"/>
+    <moqui.device.DeviceRequestItem requestName="HVAC_DEMO_LiveParametersWrite" parameterId="HvacMinBreakDuration" requestItemName="minBreakDuration" sequenceNum="200" query="liveParamsSub"/>
     <moqui.device.DeviceRequest requestName="HVAC_DEMO_PLC_ExportProcess" deviceId="HVAC_DEMO_PLC" requestTypeEnumId="DrtConfigWrite" purposeEnumId="DrpCommissioning" routerEnumId="DrrDirect" query="HvacCivilRules" onlyChangedParameters="N"/>
 
 </entity-facade-xml>
