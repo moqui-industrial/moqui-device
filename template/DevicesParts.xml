@@ -180,9 +180,6 @@ along with this software (see the LICENSE.md file). If not, see
                                 </form-single>
                             </container-dialog>
                             <button-menu text="More" icon="more_horiz">
-                                <link url="exportProcess" text="Export process recipe" icon="sym_o_upload" link-type="hidden-form-link"
-                                        parameter-map="{deviceId:device.deviceId}" condition="can.exportProcess"
-                                        confirmation="Export the recipe of ${device.processText} to ${device.isGroup ? device.controllerName : device.name}?"/>
                                 <link url="syncParameters" text="Synchronize parameters" icon="sym_o_sync" link-type="hidden-form-link"
                                         parameter-map="{deviceId:device.deviceId}" condition="can.syncParameters"
                                         confirmation="Send the parameters of ${device.isGroup ? device.controllerName : device.name} to the device?"/>

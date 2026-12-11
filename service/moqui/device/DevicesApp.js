@@ -386,7 +386,7 @@ function getDevice(p) {
     const requestExists = name => !!(name && one("moqui.device.DeviceRequest", {requestName: name}))
     const requests = {
         exportProcess: target && device.deviceRuleSetId ? requestExists(target + REQUEST_SUFFIXES.exportProcess) : false,
-        syncParameters: target ? requestExists(target + REQUEST_SUFFIXES.syncParameters) : false,
+        syncParameters: target ? !!syncRequestName(target) : false,
         transferContent: requestExists(p.deviceId + REQUEST_SUFFIXES.transferContent)
     }
     const groupsOf = isGroup
@@ -912,6 +912,16 @@ function deleteContent(p) {
 
 // ---- requests on the plant
 
+function syncRequestName(deviceId) {
+    const bySuffix = deviceId + REQUEST_SUFFIXES.syncParameters
+    if (one("moqui.device.DeviceRequest", {requestName: bySuffix})) return bySuffix
+    const fallback = rows(find("moqui.device.DeviceRequest")
+        .condition({deviceId, requestTypeEnumId: "DrtWrite", purposeEnumId: "DrpControl"})
+        .conditionDate("fromDate", "thruDate", null)
+        .orderBy("priority,sequenceNum,requestName").limit(1))[0]
+    return fallback ? fallback.requestName : null
+}
+
 function requestOf(deviceId, suffix, words) {
     const requestName = deviceId + suffix
     if (!one("moqui.device.DeviceRequest", {requestName})) {
@@ -968,6 +978,25 @@ function applyTask(p) {
         ec.service.sync().name("update#moqui.device.Device")
             .parameters({deviceId, deviceRuleSetId: p.deviceRuleSetId, deviceRuleId: p.deviceRuleId}).disableAuthz().call()
     }
+    const target = operatedDevice(p.deviceId)
+    const requestName = target + REQUEST_SUFFIXES.exportProcess
+    const exportReq = one("moqui.device.DeviceRequest", {requestName})
+    if (exportReq && (exportReq.connectionId || ec.factory.getConfValue("moqui-device@config-export-location")
+            || ec.factory.getConfValue("moqui-device@config-export-location-2"))) {
+        const minPriority = task.priority == null ? 0 : Number(task.priority)
+        const rules = rows(find("moqui.device.DeviceRule")
+            .condition("deviceRuleSetId", p.deviceRuleSetId)
+            .condition("parentRuleId", null)
+            .conditionDate("fromDate", "thruDate", null)
+            .orderBy("priority,deviceRuleId"))
+            .filter(r => (r.priority == null ? 0 : Number(r.priority)) >= minPriority && taskRunsOn(r, p.deviceId))
+        for (const rule of rules) {
+            ec.service.sync().name("moqui.device.DeviceServices.export#DeviceConfig")
+                .parameters({deviceRuleSetId: p.deviceRuleSetId, deviceRuleId: rule.deviceRuleId, requestName})
+                .disableAuthz().call()
+            if (ec.message.hasError()) return {}
+        }
+    }
     return {}
 }
 
@@ -988,7 +1017,8 @@ function exportProcess(p) {
 function syncParameters(p) {
     require("operate")
     const target = operatedDevice(p.deviceId)
-    const requestName = requestOf(target, REQUEST_SUFFIXES.syncParameters, "synchronize its parameters")
+    const requestName = syncRequestName(target)
+    if (!requestName) throw new Error("DEVICE_NO_REQUEST: " + target + " has no request to synchronize its parameters")
     const out = ec.service.sync().name("moqui.device.DeviceServices.run#DeviceRequest").parameters({requestName}).disableAuthz().call() || {}
     return {status: out.status || null}
 }
@@ -1032,12 +1062,18 @@ const choiceSources = {
             }
         }
     },
-    // a device's processes: its own and those of no device
+    // a device's processes: its own, its parent groups', and those of no device
     processes: (term, selected, p) => {
         const factory = ec.entity.conditionFactory
         const query = find("moqui.device.DeviceRuleSet").conditionDate("fromDate", "thruDate", null)
         if (text(p.deviceId)) {
-            query.condition(factory.makeCondition(factory.makeCondition("deviceId", "equals", p.deviceId), "or",
+            const ids = [p.deviceId]
+            for (let i = 0; i < ids.length; i++) {
+                for (const m of rows(find("moqui.device.DeviceGroupMember").condition("memberDeviceId", ids[i]))) {
+                    if (!ids.includes(m.deviceId)) ids.push(m.deviceId)
+                }
+            }
+            query.condition(factory.makeCondition(factory.makeCondition("deviceId", "in", ids), "or",
                 factory.makeCondition("deviceId", "equals", null)))
         }
         if (term) query.condition(textCondition(term, ["deviceRuleSetId", "ruleSetName"]))
