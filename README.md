@@ -666,9 +666,12 @@ definition. Once the binding is in place it becomes possible to:
   `moqui-device-gateway`) to `MqttParameterSub` on the controller. `export#DeviceConfig` serialises parameters
   as a Codesys txt recipe that the PLC recipe FB loads from the filesystem.
 - **Close the feedback loop**: bind the velocity and acceleration derivatives
-  (computed from consecutive waypoints and `TrajectoryPoint.pointTimeOffsetMillis`)
   to feed-forward parameters of the drive, reducing tracking error without
-  requiring explicit PID tuning changes.
+  requiring explicit PID tuning changes. `moqui.math.MathServices.derive#ApproximatedFunction`
+  computes them from the waypoints and `TrajectoryPoint.pointTimeOffsetMillis`, per
+  second, and with `persist=true` writes each as an `ApproximatedFunction` linked to
+  the trajectory (moqui-math `docs/SampledFunctions.md`). The X, Y, Z velocities are
+  those of the tool; the rates of the angles A, B, C are not its angular velocity.
 
 The `TrajectoryAxisBinding` entity uses `use="configuration"` with
 `enable-audit-log="true"`, so every change to axis assignments is audited and
