@@ -812,7 +812,7 @@ function observability(p) {
         if (since) query.condition("observedDate", "greater-equals", since)
         const points = rows(query.orderBy("-observedDate").limit(MAX_POINTS)).reverse()
         pointCount = points.length
-        const values = points.map(point => (point.numericValue != null ? point.numericValue.toNumber() : null))
+        const values = points.map(point => toNumber(point.numericValue))
         const label = parameter.parameterName || parameter.parameterCode
         frame = {
             fields: [

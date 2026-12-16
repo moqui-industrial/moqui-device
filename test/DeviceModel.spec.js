@@ -117,8 +117,8 @@ feature("live and recipe parameters share definitions without sharing their valu
     },
     then({live, recipe, owner, config, request, item}) {
         live.parameterDefId == recipe.parameterDefId
-        live.numericValue.eq("12.5")
-        recipe.numericValue.eq(0)
+        toNumber(live.numericValue) == 12.5
+        toNumber(recipe.numericValue) == 0
         live.deviceConfigId == null
         recipe.deviceId == null
         owner.deviceId == SENSOR

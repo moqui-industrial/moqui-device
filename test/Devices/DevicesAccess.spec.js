@@ -54,7 +54,7 @@ feature("an engineer edits a parameter value and a reader is refused the same ch
         const engineer = asUser(users.engineer, () => refusal(app + "update#ParameterValue", parameters))
         const after = cycleTime()
         system(() => ec.service.sync().name("update#moqui.math.Parameter").parameters({parameterId: "TestPlcCycleTimeParam", numericValue: before}).call())
-        return {reader, engineer, after: after == null ? null : after.toNumber()}
+        return {reader, engineer, after: toNumber(after)}
     },
     then(out) {
         /DEVICE_PERMISSION/.test(out.reader)

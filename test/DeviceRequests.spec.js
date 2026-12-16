@@ -259,7 +259,7 @@ feature("stored samples update the parameter once and skip an equal value", {
             samples
         })
         const parameter = ec.entity.find("moqui.math.Parameter").condition("parameterId", "TestPlcFeedbackParam").one()
-        return {first, second, value: parameter.numericValue.toNumber()}
+        return {first, second, value: toNumber(parameter.numericValue)}
     },
     then(out) {
         out.first.results[0].status == "stored"
