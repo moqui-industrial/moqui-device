@@ -760,7 +760,7 @@ along with this software (see the LICENSE.md file). If not, see
         title and text, the Device as the record; in the Notifications inbox. The recipients are the members of the user
         groups with DEVICE_NOTIFY and the topic's subscribers. The app that shows devices sets the link. -->
     <moqui.security.UserPermission userPermissionId="DEVICE_NOTIFY" description="Receive the notifications of devices"/>
-    <moqui.security.UserGroupPermission userGroupId="ADMIN" userPermissionId="DEVICE_NOTIFY" fromDate="0"/>
+    <moqui.security.UserGroupPermission userGroupPermissionId="DEV_UGP_ADMIN_DEVICE_NOTIFY" userGroupId="ADMIN" userPermissionId="DEVICE_NOTIFY" fromDate="0"/>
     <!-- DeviceAcquisitionServices.notify#InboundState and notify#AcquisitionError: values of a subscription or polling
         request that are not stored, and their recovery -->
     <moqui.security.user.NotificationTopic topic="DeviceInboundFailed" inboxEnumId="NinNotifications" description="Device data not stored"

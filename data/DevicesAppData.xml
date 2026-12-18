@@ -24,12 +24,12 @@ along with this software (see the LICENSE.md file). If not, see
     <moqui.security.UserGroup userGroupId="DEVICES_ENGINEER" description="Devices engineer (edits the model)"/>
     <moqui.security.UserGroup userGroupId="DEVICES_OPERATOR" description="Devices operator (runs requests on the plant)"/>
 
-    <moqui.security.UserGroupPermission userGroupId="DEVICES" userPermissionId="DEVICE_VIEW" fromDate="0"/>
-    <moqui.security.UserGroupPermission userGroupId="DEVICES_ENGINEER" userPermissionId="DEVICE_EDIT" fromDate="0"/>
-    <moqui.security.UserGroupPermission userGroupId="DEVICES_OPERATOR" userPermissionId="DEVICE_OPERATE" fromDate="0"/>
-    <moqui.security.UserGroupPermission userGroupId="ADMIN" userPermissionId="DEVICE_VIEW" fromDate="0"/>
-    <moqui.security.UserGroupPermission userGroupId="ADMIN" userPermissionId="DEVICE_EDIT" fromDate="0"/>
-    <moqui.security.UserGroupPermission userGroupId="ADMIN" userPermissionId="DEVICE_OPERATE" fromDate="0"/>
+    <moqui.security.UserGroupPermission userGroupPermissionId="DEV_UGP_DEVICES_DEVICE_VIEW" userGroupId="DEVICES" userPermissionId="DEVICE_VIEW" fromDate="0"/>
+    <moqui.security.UserGroupPermission userGroupPermissionId="DEV_UGP_DEVICES_ENGINEER_DEVICE_EDIT" userGroupId="DEVICES_ENGINEER" userPermissionId="DEVICE_EDIT" fromDate="0"/>
+    <moqui.security.UserGroupPermission userGroupPermissionId="DEV_UGP_DEVICES_OPERATOR_DEVICE_OPERATE" userGroupId="DEVICES_OPERATOR" userPermissionId="DEVICE_OPERATE" fromDate="0"/>
+    <moqui.security.UserGroupPermission userGroupPermissionId="DEV_UGP_ADMIN_DEVICE_VIEW" userGroupId="ADMIN" userPermissionId="DEVICE_VIEW" fromDate="0"/>
+    <moqui.security.UserGroupPermission userGroupPermissionId="DEV_UGP_ADMIN_DEVICE_EDIT" userGroupId="ADMIN" userPermissionId="DEVICE_EDIT" fromDate="0"/>
+    <moqui.security.UserGroupPermission userGroupPermissionId="DEV_UGP_ADMIN_DEVICE_OPERATE" userGroupId="ADMIN" userPermissionId="DEVICE_OPERATE" fromDate="0"/>
 
     <artifactGroups artifactGroupId="DEVICES" description="IronStone Devices App (via root screen)">
         <artifacts artifactName="component://moqui-device/screen/Devices.xml" artifactTypeEnumId="AT_XML_SCREEN" inheritAuthz="Y"/>
