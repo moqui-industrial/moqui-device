@@ -28,8 +28,10 @@ function system(action) {
     }
 }
 
-// the spec users and their groups, made the first time
+// the spec users and their groups, made the first time, as an administrator: only one puts a user in ADMIN
 function ensureUsers() {
+    const previous = ec.user.username
+    ec.user.internalLoginUser("john.doe")
     system(() => {
         for (const key of Object.keys(users)) {
             const userId = "DEVSPEC_" + key.toUpperCase()
@@ -44,6 +46,8 @@ function ensureUsers() {
             }
         }
     })
+    if (previous) ec.user.internalLoginUser(previous)
+    else ec.user.logoutLocal()
 }
 
 // action as the user, with artifact authorization on; then the user before

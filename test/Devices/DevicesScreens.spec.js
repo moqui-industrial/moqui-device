@@ -20,7 +20,7 @@ feature("each screen renders with what it shows", {
     when() {
         const screens = [
             ["Home", {}, "Members out of service"],
-            ["Devices/Find", {}, "Virtual PLC"],
+            ["Devices/Find", {text: "Virtual PLC"}, "Virtual PLC"],
             ["Devices/DeviceDetail/Overview", {deviceId: "VIRTUAL_PLC_01"}, "Apply task"],
             ["Devices/DeviceDetail/Parameters", {deviceId: "VIRTUAL_PLC_01", lastStandalone: "true"}, "TestPlcCycleTime"],
             ["Devices/DeviceDetail/Content", {deviceId: "VIRTUAL_PLC_01", lastStandalone: "true"}, "Add content"],
