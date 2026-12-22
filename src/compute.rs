@@ -264,6 +264,220 @@ pub fn run_request(
     Ok(out)
 }
 
+static RESERVATION_LOCKS: LazyLock<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn reservation_lock_for(device_id: &str) -> std::sync::Arc<Mutex<()>> {
+    let mut map = RESERVATION_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(device_id.to_string())
+        .or_insert_with(|| std::sync::Arc::new(Mutex::new(())))
+        .clone()
+}
+
+fn value_as_i64(v: &Value) -> Option<i64> {
+    match v {
+        Value::I64(n) => Some(*n),
+        Value::I32(n) => Some(i64::from(*n)),
+        Value::Decimal(d) => d.to_string().parse().ok(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn value_as_millis(v: &Value) -> i64 {
+    match v {
+        Value::Timestamp(ts) => ts.as_millisecond(),
+        Value::I64(n) => *n,
+        Value::I32(n) => i64::from(*n),
+        _ => 0,
+    }
+}
+
+/// Atomic reservation acquisition (`moqui.device.ComputeServices.acquire#DeviceReservation`, P0.3).
+pub fn acquire_reservation(
+    ec: &ExecutionContext,
+    _service: &ServiceInfo<'_>,
+    params: &Parameters,
+) -> Result<Parameters, Error> {
+    if !moqui_core::user::has_permission("DEVICE_OPERATE")? {
+        return Err(Error::new("DEVICE_AUTHZ: Missing DEVICE_OPERATE permission"));
+    }
+    let device_id = nested_str(params, "device", "deviceId");
+    let owner_token = nested_str(params, "reservation", "ownerToken");
+    if device_id.is_empty() || owner_token.is_empty() {
+        return Err(Error::new("deviceId and ownerToken are required"));
+    }
+    let ttl_s = params
+        .get("ttlSeconds")
+        .and_then(value_as_i64)
+        .filter(|&n| n > 0)
+        .ok_or_else(|| Error::new("ttlSeconds (> 0) is required"))?;
+
+    let dev_lock = reservation_lock_for(&device_id);
+    let _guard = dev_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    let ef = ec
+        .factory()
+        .entity()
+        .ok_or_else(|| Error::new("Entity Engine is not installed"))?;
+    let now_val = moqui_core::user::now_value();
+    let now_ms = value_as_millis(&now_val);
+    let expires_ts = match &now_val {
+        Value::Timestamp(ts) => Value::Timestamp(
+            ts.checked_add(std::time::Duration::from_secs(ttl_s as u64))
+                .unwrap_or(*ts),
+        ),
+        _ => Value::I64(now_ms + ttl_s * 1000),
+    };
+
+    let cur = ef
+        .find("moqui.device.DeviceReservation")?
+        .eq("deviceId", Value::string(&device_id))
+        .for_update(true)
+        .use_cache(false)
+        .one()?;
+
+    if let Some(ref row) = cur {
+        let status = row.get("statusId").and_then(Value::as_str).unwrap_or("");
+        if status == "DrsRestoreFailed" {
+            return Err(Error::new(format!(
+                "DEVICE_RESTORE_FAILED: Device {device_id} requires reconciliation before reuse"
+            )));
+        }
+        if status == "DrsReserved" {
+            let cur_owner = row.get("ownerToken").and_then(Value::as_str).unwrap_or("");
+            let exp_ms = row.get("expiresDate").map(value_as_millis).unwrap_or(0);
+            if cur_owner != owner_token && exp_ms > now_ms {
+                return Err(Error::new(format!(
+                    "DEVICE_BUSY: Device {device_id} is reserved by {cur_owner}"
+                )));
+            }
+        }
+    }
+
+    let next_ver: i64 = cur
+        .as_ref()
+        .and_then(|r| r.get("version"))
+        .and_then(value_as_i64)
+        .map(|v| v + 1)
+        .unwrap_or(1);
+
+    let mut svc_in = Parameters::new();
+    svc_in.insert("deviceId".into(), Value::string(&device_id));
+    svc_in.insert("ownerToken".into(), Value::string(&owner_token));
+    svc_in.insert("version".into(), Value::I64(next_ver));
+    svc_in.insert("statusId".into(), Value::string("DrsReserved"));
+    svc_in.insert("acquiredDate".into(), now_val.clone());
+    svc_in.insert("expiresDate".into(), expires_ts.clone());
+    svc_in.insert(
+        "previousPowerLimit".into(),
+        params.get("previousPowerLimit").cloned().unwrap_or(Value::Null),
+    );
+    svc_in.insert("lastError".into(), Value::Null);
+
+    if let Some(prev_row) = cur {
+        let prev_ver = prev_row.get("version").and_then(value_as_i64).unwrap_or(0);
+        // Double-check optimistic version before update
+        let updated = ef
+            .find("moqui.device.DeviceReservation")?
+            .eq("deviceId", Value::string(&device_id))
+            .eq("version", Value::I64(prev_ver))
+            .use_cache(false)
+            .one()?;
+        if updated.is_none() {
+            return Err(Error::new(format!(
+                "DEVICE_BUSY: Concurrent modification detected on {device_id}"
+            )));
+        }
+        moqui_core::service::call::sync_with(
+            "update#moqui.device.DeviceReservation",
+            &svc_in,
+            &moqui_core::service::call::CallOptions {
+                disable_authz: true,
+                ..Default::default()
+            },
+        )?;
+    } else {
+        moqui_core::service::call::sync_with(
+            "create#moqui.device.DeviceReservation",
+            &svc_in,
+            &moqui_core::service::call::CallOptions {
+                disable_authz: true,
+                ..Default::default()
+            },
+        )?;
+    }
+
+    let mut out = Parameters::new();
+    out.insert("reservationVersion".into(), Value::I64(next_ver));
+    out.insert("acquiredDate".into(), now_val);
+    out.insert("expiresDate".into(), expires_ts);
+    Ok(out)
+}
+
+/// Atomic reservation release (`moqui.device.ComputeServices.release#DeviceReservation`, P0.3).
+pub fn release_reservation(
+    ec: &ExecutionContext,
+    _service: &ServiceInfo<'_>,
+    params: &Parameters,
+) -> Result<Parameters, Error> {
+    let device_id = nested_str(params, "device", "deviceId");
+    let owner_token = nested_str(params, "reservation", "ownerToken");
+    let req_ver = params.get("reservationVersion").and_then(value_as_i64);
+    let restore_failed = params
+        .get("restoreFailed")
+        .and_then(|v| match v {
+            Value::Bool(b) => Some(*b),
+            _ => None,
+        })
+        .unwrap_or(false);
+    let last_error = params
+        .get("lastError")
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    let dev_lock = reservation_lock_for(&device_id);
+    let _guard = dev_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    let ef = ec
+        .factory()
+        .entity()
+        .ok_or_else(|| Error::new("Entity Engine is not installed"))?;
+    let cur = ef
+        .find("moqui.device.DeviceReservation")?
+        .eq("deviceId", Value::string(&device_id))
+        .for_update(true)
+        .use_cache(false)
+        .one()?;
+
+    let mut released = false;
+    if let Some(row) = cur {
+        let cur_owner = row.get("ownerToken").and_then(Value::as_str).unwrap_or("");
+        let cur_ver = row.get("version").and_then(value_as_i64);
+        let ver_ok = req_ver.map(|v| Some(v) == cur_ver).unwrap_or(true);
+        if cur_owner == owner_token && ver_ok {
+            let status_id = if restore_failed { "DrsRestoreFailed" } else { "DrsReleased" };
+            let mut upd = Parameters::new();
+            upd.insert("deviceId".into(), Value::string(&device_id));
+            upd.insert("statusId".into(), Value::string(status_id));
+            upd.insert("lastError".into(), last_error);
+            moqui_core::service::call::sync_with(
+                "update#moqui.device.DeviceReservation",
+                &upd,
+                &moqui_core::service::call::CallOptions {
+                    disable_authz: true,
+                    ..Default::default()
+                },
+            )?;
+            released = true;
+        }
+    }
+
+    let mut out = Parameters::new();
+    out.insert("released".into(), Value::Bool(released));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

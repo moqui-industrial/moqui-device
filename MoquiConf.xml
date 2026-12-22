@@ -16,7 +16,8 @@
          onnx-session-cache-max: the ONNX models kept loaded by the trajectory generator. -->
     <moqui-device broker-uri="paho-mqtt5:?brokerUrl=tcp://localhost:1883&amp;qos=1" broker-username="" broker-password=""
             gateway-device-id="" gateway-restore-subscriptions="true" config-export-location="" config-export-location-2=""
-            onnx-session-cache-max="8"/>
+            reservation-ttl-seconds="300" onnx-session-cache-max="8"
+            default-compute-tolerance="1.0" default-compute-backend="cpu" default-compute-dtype="float64" default-compute-ordinal="0"/>
     <tools>
         <tool-factory class="moqui_device::TrajectoryGeneratorFactory" init-priority="25"/>
         <tool-factory class="moqui_device::DeviceSubscriptionsFactory" init-priority="25"/>

@@ -7,12 +7,12 @@
         <implements service="moqui.device.DeviceServices.run#DeviceRequestInternal"/>
     </service>
 
-    <service verb="acquire" noun="DeviceReservation">
-        <description>Atomically acquire or fail a persistent DeviceReservation with optimistic version check (F8).</description>
+    <service verb="acquire" noun="DeviceReservation" type="rust" location="moqui_device::compute::acquire_reservation" transaction="force-new">
+        <description>Atomically acquire or fail a persistent DeviceReservation with row lock and version check (P0.3).</description>
         <in-parameters>
             <parameter name="deviceId" required="true"/>
             <parameter name="ownerToken" required="true"/>
-            <parameter name="ttlSeconds" type="Integer" default="300"/>
+            <parameter name="ttlSeconds" type="Integer"/>
             <parameter name="previousPowerLimit" type="BigDecimal"/>
         </in-parameters>
         <out-parameters>
@@ -20,31 +20,40 @@
             <parameter name="acquiredDate" type="Timestamp"/>
             <parameter name="expiresDate" type="Timestamp"/>
         </out-parameters>
-        <actions>
-            <set field="compute" from="ec.resource.script('component://moqui-device/service/moqui/device/Compute.js')"/>
-            <set field="answer" from="compute.execute('acquireReservation', context)"/>
-            <set field="reservationVersion" from="answer.reservationVersion"/>
-            <set field="acquiredDate" from="answer.acquiredDate"/>
-            <set field="expiresDate" from="answer.expiresDate"/>
-        </actions>
     </service>
 
-    <service verb="release" noun="DeviceReservation">
-        <description>Idempotently release a DeviceReservation owned by ownerToken (F8).</description>
+    <service verb="release" noun="DeviceReservation" type="rust" location="moqui_device::compute::release_reservation" transaction="force-new">
+        <description>Idempotently release a DeviceReservation owned by ownerToken with row lock and version check (P0.3).</description>
         <in-parameters>
             <parameter name="deviceId" required="true"/>
             <parameter name="ownerToken" required="true"/>
+            <parameter name="reservationVersion" type="Long" required="true"/>
             <parameter name="restoreFailed" type="Boolean" default="false"/>
             <parameter name="lastError"/>
         </in-parameters>
         <out-parameters>
             <parameter name="released" type="Boolean"/>
         </out-parameters>
-        <actions>
-            <set field="compute" from="ec.resource.script('component://moqui-device/service/moqui/device/Compute.js')"/>
-            <set field="answer" from="compute.execute('releaseReservation', context)"/>
-            <set field="released" from="answer.released"/>
-        </actions>
+    </service>
+
+    <service verb="synchronize" noun="ReservedDevice" transaction="force-new">
+        <description>Validate the active lease before notifying the installed post-commit synchronization rule.</description>
+        <in-parameters>
+            <parameter name="deviceId" required="true"/>
+            <parameter name="ownerToken" required="true"/>
+            <parameter name="reservationVersion" type="Long" required="true"/>
+            <parameter name="writeDesired" type="Boolean" required="true"/>
+        </in-parameters>
+        <out-parameters><parameter name="samples" type="List"/></out-parameters>
+        <actions><script>
+            if (!ec.user.hasPermission("DEVICE_OPERATE")) throw new Error("Missing DEVICE_OPERATE")
+            const lease = ec.entity.find("moqui.device.DeviceReservation").condition("deviceId", deviceId)
+                .useCache(false).forUpdate(true).one()
+            if (!lease || lease.statusId !== "DrsReserved" || lease.ownerToken !== ownerToken ||
+                    Number(lease.version) !== Number(reservationVersion) ||
+                    ec.user.timestampMillis(lease.expiresDate) &lt;= ec.user.timestampMillis(ec.user.nowTimestamp))
+                throw new Error("Device assignment is no longer active")
+        </script></actions>
     </service>
 
     <service verb="run" noun="PreparedMathModel" transaction="ignore">
@@ -62,7 +71,7 @@
             <parameter name="inputs" type="Map"/>
             <parameter name="persist" type="Boolean" default="false"/>
             <parameter name="runDevice" default="Y"/>
-            <parameter name="ttlSeconds" type="Integer" default="300"/>
+            <parameter name="ttlSeconds" type="Integer"/>
         </in-parameters>
         <out-parameters>
             <parameter name="preparationId"/>
