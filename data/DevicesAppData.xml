@@ -37,4 +37,10 @@ along with this software (see the LICENSE.md file). If not, see
         <authz artifactAuthzId="DEVICES_ADMIN" userGroupId="ADMIN" authzTypeEnumId="AUTHZT_ALWAYS" authzActionEnumId="AUTHZA_ALL"/>
         <authz artifactAuthzId="DEVICES_ROOT" userGroupId="DEVICES" authzTypeEnumId="AUTHZT_ALLOW" authzActionEnumId="AUTHZA_ALL"/>
     </artifactGroups>
+
+    <artifactGroups artifactGroupId="DEVICE_COMPUTE" description="Compute Accelerator Preparation Services (F8)">
+        <artifacts artifactName="moqui\.device\.ComputeServices\..*" artifactTypeEnumId="AT_SERVICE" nameIsPattern="Y" inheritAuthz="Y"/>
+        <authz artifactAuthzId="DEVICE_COMPUTE_ADMIN" userGroupId="ADMIN" authzTypeEnumId="AUTHZT_ALWAYS" authzActionEnumId="AUTHZA_ALL"/>
+        <authz artifactAuthzId="DEVICE_COMPUTE_OP" userGroupId="DEVICES_OPERATOR" authzTypeEnumId="AUTHZT_ALLOW" authzActionEnumId="AUTHZA_ALL"/>
+    </artifactGroups>
 </entity-facade-xml>

@@ -16,6 +16,7 @@
 //! and the trajectory generator tool of the robot arm planner (ONNX inference is the optional `onnx` feature). The
 //! drivers are not here: a DeviceRequest names the service that runs it.
 
+mod compute;
 mod content;
 mod inbound;
 mod restoration;
@@ -36,5 +37,6 @@ fn register(registry: &mut NativeRegistry) -> Result<(), Error> {
     registry.service_function("moqui_device::restoration::start", restoration::start)?;
     registry.service_function("moqui_device::restoration::record", restoration::record)?;
     registry.service_function("moqui_device::inbound::store_samples", inbound::store_samples)?;
-    registry.service_function("moqui_device::content::transfer_files", content::transfer_files)
+    registry.service_function("moqui_device::content::transfer_files", content::transfer_files)?;
+    registry.service_function("moqui_device::compute::run_request", compute::run_request)
 }

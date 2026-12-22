@@ -819,6 +819,7 @@ along with this software (see the LICENSE.md file). If not, see
             <moqui.basic.Enumeration enumId="MmbpCalibration" description="Initial Calibration / Alignment" enumTypeId="MathModelBindingPurpose"/>
             <moqui.basic.Enumeration enumId="MmbpMonitoring" description="Condition Monitoring / Prognosis" enumTypeId="MathModelBindingPurpose"/>
             <moqui.basic.Enumeration enumId="MmbpTuning" description="Batch Parameter Tuning" enumTypeId="MathModelBindingPurpose"/>
+            <moqui.basic.Enumeration enumId="MmbpComputeExecution" description="Compute Execution Affinity" enumTypeId="MathModelBindingPurpose"/>
         </seed-data>
     </entity>
 
@@ -1177,5 +1178,55 @@ along with this software (see the LICENSE.md file). If not, see
             <key-map field-name="jerkVectorComponentId" related="vectorComponentId"/></relationship>
         <relationship type="one" title="SnapVectorComponent" related="moqui.math.VectorComponent" short-alias="snapVectorComponent">
             <key-map field-name="snapVectorComponentId" related="vectorComponentId"/></relationship>
+    </entity>
+
+    <!-- ========== Compute Reservation & Preparation Audit (F8) ========== -->
+    <entity entity-name="DeviceReservation" package="moqui.device" use="transactional" cache="never">
+        <description>Atomic persistent reservation for a compute device across instances (F8).</description>
+        <field name="deviceId" type="id" is-pk="true"/>
+        <field name="ownerToken" type="id"/>
+        <field name="version" type="number-integer"/>
+        <field name="statusId" type="id"/>
+        <field name="acquiredDate" type="date-time"/>
+        <field name="expiresDate" type="date-time"/>
+        <field name="previousPowerLimit" type="number-decimal"/>
+        <field name="mathModelRunId" type="id"/>
+        <field name="lastError" type="text-medium"/>
+        <relationship type="one" related="moqui.device.Device"/>
+        <relationship type="one" related="moqui.basic.StatusItem"/>
+        <seed-data>
+            <moqui.basic.StatusType description="Device Reservation Status" statusTypeId="DeviceReservationStatus"/>
+            <moqui.basic.StatusItem description="Reserved" sequenceNum="1" statusId="DrsReserved" statusTypeId="DeviceReservationStatus"/>
+            <moqui.basic.StatusItem description="Released" sequenceNum="2" statusId="DrsReleased" statusTypeId="DeviceReservationStatus"/>
+            <moqui.basic.StatusItem description="Restore Failed" sequenceNum="3" statusId="DrsRestoreFailed" statusTypeId="DeviceReservationStatus"/>
+            <moqui.basic.StatusFlowTransition statusFlowId="Default" statusId="DrsReserved" toStatusId="DrsReleased" transitionName="Release"/>
+            <moqui.basic.StatusFlowTransition statusFlowId="Default" statusId="DrsReserved" toStatusId="DrsRestoreFailed" transitionName="Restore Failed"/>
+            <moqui.basic.StatusFlowTransition statusFlowId="Default" statusId="DrsReleased" toStatusId="DrsReserved" transitionName="Re-reserve"/>
+            <moqui.basic.StatusFlowTransition statusFlowId="Default" statusId="DrsRestoreFailed" toStatusId="DrsReserved" transitionName="Re-reserve"/>
+        </seed-data>
+    </entity>
+
+    <entity entity-name="DevicePreparationRun" package="moqui.device" use="transactional" cache="never">
+        <description>Audit record correlating device preparation, reservation, math run, and restore outcome (F8).</description>
+        <field name="preparationId" type="id" is-pk="true"/>
+        <field name="deviceId" type="id"/>
+        <field name="deviceRuleSetId" type="id"/>
+        <field name="deviceRuleId" type="id"/>
+        <field name="mathModelId" type="id"/>
+        <field name="mathModelRunId" type="id"/>
+        <field name="ownerToken" type="id"/>
+        <field name="reservationVersion" type="number-integer"/>
+        <field name="initialPowerLimit" type="number-decimal"/>
+        <field name="targetPowerLimit" type="number-decimal"/>
+        <field name="finalPowerLimit" type="number-decimal"/>
+        <field name="mathStatus" type="text-short"/>
+        <field name="restoreStatus" type="text-short"/>
+        <field name="statusId" type="id"/>
+        <field name="createdDate" type="date-time"/>
+        <field name="completedDate" type="date-time"/>
+        <field name="errorMessage" type="text-medium"/>
+        <relationship type="one" related="moqui.device.Device"/>
+        <relationship type="one" related="moqui.device.DeviceRuleSet"/>
+        <relationship type="one" related="moqui.device.DeviceRule"/>
     </entity>
 </entities>

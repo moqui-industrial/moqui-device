@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<services xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/service-definition-3.xsd">
+
+    <service verb="run" noun="ComputeRequest" type="rust" location="moqui_device::compute::run_request">
+        <description>Internal accelerator driver adapter implementing run#DeviceRequestInternal (F7).</description>
+        <implements service="moqui.device.DeviceServices.run#DeviceRequestInternal"/>
+    </service>
+
+    <service verb="acquire" noun="DeviceReservation">
+        <description>Atomically acquire or fail a persistent DeviceReservation with optimistic version check (F8).</description>
+        <in-parameters>
+            <parameter name="deviceId" required="true"/>
+            <parameter name="ownerToken" required="true"/>
+            <parameter name="ttlSeconds" type="Integer" default="300"/>
+            <parameter name="previousPowerLimit" type="BigDecimal"/>
+        </in-parameters>
+        <out-parameters>
+            <parameter name="reservationVersion" type="Long"/>
+            <parameter name="acquiredDate" type="Timestamp"/>
+            <parameter name="expiresDate" type="Timestamp"/>
+        </out-parameters>
+        <actions>
+            <set field="compute" from="ec.resource.script('component://moqui-device/service/moqui/device/Compute.js')"/>
+            <set field="answer" from="compute.execute('acquireReservation', context)"/>
+            <set field="reservationVersion" from="answer.reservationVersion"/>
+            <set field="acquiredDate" from="answer.acquiredDate"/>
+            <set field="expiresDate" from="answer.expiresDate"/>
+        </actions>
+    </service>
+
+    <service verb="release" noun="DeviceReservation">
+        <description>Idempotently release a DeviceReservation owned by ownerToken (F8).</description>
+        <in-parameters>
+            <parameter name="deviceId" required="true"/>
+            <parameter name="ownerToken" required="true"/>
+            <parameter name="restoreFailed" type="Boolean" default="false"/>
+            <parameter name="lastError"/>
+        </in-parameters>
+        <out-parameters>
+            <parameter name="released" type="Boolean"/>
+        </out-parameters>
+        <actions>
+            <set field="compute" from="ec.resource.script('component://moqui-device/service/moqui/device/Compute.js')"/>
+            <set field="answer" from="compute.execute('releaseReservation', context)"/>
+            <set field="released" from="answer.released"/>
+        </actions>
+    </service>
+
+    <service verb="run" noun="PreparedMathModel" transaction="ignore">
+        <description>
+            Prepare an accelerator via an approved DeviceRuleSet/DeviceRule recipe, verify observed state within
+            tolerances, execute moqui.math.MathServices.run#MathModel with the resolved resource, and restore in reverse
+            order while keeping math and hardware restore outcomes separate (F8).
+        </description>
+        <in-parameters>
+            <parameter name="deviceId" required="true"/>
+            <parameter name="deviceRuleSetId" required="true"/>
+            <parameter name="deviceRuleId"/>
+            <parameter name="mathModelId"/>
+            <parameter name="mathModelDefId"/>
+            <parameter name="inputs" type="Map"/>
+            <parameter name="persist" type="Boolean" default="false"/>
+            <parameter name="runDevice" default="Y"/>
+            <parameter name="ttlSeconds" type="Integer" default="300"/>
+        </in-parameters>
+        <out-parameters>
+            <parameter name="preparationId"/>
+            <parameter name="mathModelRunId"/>
+            <parameter name="mathOutcome" type="Map"/>
+            <parameter name="restoreOutcome" type="Map"/>
+            <parameter name="resourceDescriptor" type="Map"/>
+        </out-parameters>
+        <actions>
+            <set field="compute" from="ec.resource.script('component://moqui-device/service/moqui/device/Compute.js')"/>
+            <set field="answer" from="compute.execute('runPreparedMathModel', context)"/>
+            <set field="preparationId" from="answer.preparationId"/>
+            <set field="mathModelRunId" from="answer.mathModelRunId"/>
+            <set field="mathOutcome" from="answer.mathOutcome"/>
+            <set field="restoreOutcome" from="answer.restoreOutcome"/>
+            <set field="resourceDescriptor" from="answer.resourceDescriptor"/>
+        </actions>
+    </service>
+</services>
