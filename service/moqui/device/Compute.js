@@ -145,6 +145,21 @@ function findTargetDeviceParams(deviceId, deviceConfigId) {
     return matched
 }
 
+// The numeric bounds of a check: a parameter of the configuration with the alias min (value >= bound), max (value <= bound)
+// or none (value equal to it within the tolerance), of the ParameterDef that the device observes.
+function configBounds(deviceConfigId) {
+    return ec.entity.find("moqui.math.Parameter").condition("deviceConfigId", deviceConfigId).useCache(false).list()
+        .filter(cp => cp.numericValue != null)
+}
+
+// The one parameter of the device, of the alias observed, that a driver reads for parameterDefId.
+function observedParameter(deviceId, parameterDefId) {
+    const found = ec.entity.find("moqui.math.Parameter").condition("deviceId", deviceId)
+        .condition("parameterDefId", parameterDefId).condition("parameterAlias", "observed").useCache(false).list()
+    if (found.length !== 1) throw new Error("CONFIG_MISSING_PARAMS: " + deviceId + " needs one observed " + parameterDefId)
+    return found[0]
+}
+
 function snapshotParam(dp) {
     return {
         parameterId: dp.parameterId,
@@ -252,6 +267,17 @@ function restoreMutations(appliedMutations, synchronize, defaultTol, runDevice) 
     }
 }
 
+// The audit of a preparation, in its own transaction so that it stays after a failure.
+function recordPreparation(row) {
+    ec.service.sync().name("create#moqui.device.DevicePreparationRun").parameters(row)
+        .requireNewTransaction(true).disableAuthz().call()
+    if (ec.message.hasError()) {
+        const error = ec.message.getErrorsString()
+        ec.message.clearErrors()
+        ec.logger.error("DevicePreparationRun " + row.preparationId + " not recorded: " + error)
+    }
+}
+
 function runPreparedMathModel(p) {
     if (!ec.user.hasPermission("DEVICE_OPERATE")) {
         throw new Error("DEVICE_AUTHZ: Missing DEVICE_OPERATE permission")
@@ -287,6 +313,11 @@ function runPreparedMathModel(p) {
         if (!rule.deviceConfigId) continue
         const cfg = ec.entity.find("moqui.device.DeviceConfig").condition("deviceConfigId", rule.deviceConfigId).useCache(false).one()
         if (!cfg || !isActiveRange(cfg, tMs)) throw new Error("Invalid configuration " + rule.deviceConfigId)
+        // a check writes nothing: each of its bounds needs one observed parameter of the device
+        if (rule.ruleTypeEnumId !== "DrtApplyConfig") {
+            for (const bound of configBounds(rule.deviceConfigId)) observedParameter(p.deviceId, bound.parameterDefId)
+            continue
+        }
         const dry = ec.service.sync().name("moqui.device.DeviceServices.apply#DeviceConfig").parameters({
             deviceConfigId: rule.deviceConfigId,
             deviceId: p.deviceId,
@@ -309,6 +340,10 @@ function runPreparedMathModel(p) {
 
     const prepId = "PREP_" + ec.entity.sequencedIdPrimary("moqui.device.DevicePreparationRun", null, null)
     const ownerToken = prepId
+    const audit = {
+        preparationId: prepId, deviceId: p.deviceId, deviceRuleSetId: p.deviceRuleSetId, deviceRuleId: p.deviceRuleId || null,
+        mathModelId: p.mathModelId || null, ownerToken, createdDate: ec.user.nowTimestamp
+    }
 
     // Acquire persistent reservation atomically
     const res = ec.service.sync().name("moqui.device.ComputeServices.acquire#DeviceReservation").parameters({
@@ -407,21 +442,16 @@ function runPreparedMathModel(p) {
                     }
                 }
             } else if ((isAssert || rule.ruleTypeEnumId === "DrtCheckCompliance") && p.runDevice !== "N") {
-                const pairs = findTargetDeviceParams(p.deviceId, rule.deviceConfigId)
-                const deviceParams = ec.entity.find("moqui.math.Parameter").condition("deviceId", p.deviceId).useCache(false).list()
-                for (const pair of pairs) {
-                    if (pair.configParam.numericValue == null) continue
-                    const required = toNum(pair.configParam.numericValue)
-                    const limit = pair.configParam.parameterDefId
-                    const measurement = limit === "GpuMinFreeBytes" ? "GpuFreeBytes" : limit === "GpuMaxTemperatureC" ? "GpuTemperatureC" : limit
-                    const candidates = deviceParams.filter(dp => dp.parameterDefId === measurement &&
-                        observed[dp.parameterId] != null)
-                    if (candidates.length !== 1) throw new Error("Missing unambiguous observation for " + limit)
-                    const value = observed[candidates[0].parameterId]
-                    const valid = limit === "GpuMinFreeBytes" ? value >= required :
-                        limit === "GpuMaxTemperatureC" ? value <= required : Math.abs(value - required) <= tol
+                for (const bound of configBounds(rule.deviceConfigId)) {
+                    const required = toNum(bound.numericValue)
+                    const value = observed[observedParameter(p.deviceId, bound.parameterDefId).parameterId]
+                    if (value == null) throw new Error("Missing observation for " + bound.parameterDefId)
+                    const alias = bound.parameterAlias || null
+                    const valid = alias === "min" ? value >= required :
+                        alias === "max" ? value <= required : Math.abs(value - required) <= tol
                     if (!valid)
-                        throw new Error("ASSERTION_FAILED: " + pair.configParam.parameterDefId)
+                        throw new Error("ASSERTION_FAILED: " + bound.parameterDefId + (alias ? " " + alias : "") +
+                            " " + required + ", observed " + value)
                 }
             }
         }
@@ -483,6 +513,11 @@ function runPreparedMathModel(p) {
             lastError: restoreErr
         }).call()
 
+        recordPreparation(Object.assign(audit, {
+            reservationVersion: res.reservationVersion, mathModelRunId,
+            mathStatus: mathOutcome && mathOutcome.status != null ? String(mathOutcome.status) : null,
+            restoreStatus: restoreOutcome.status, completedDate: ec.user.nowTimestamp, errorMessage: restoreErr && restoreErr.slice(0, 255)
+        }))
         return {
             preparationId: prepId,
             mathModelRunId: mathModelRunId,
@@ -511,6 +546,11 @@ function runPreparedMathModel(p) {
                 restoreFailed: restoreFailed,
                 lastError: restoreErr || String(e)
             }).call()
+            recordPreparation(Object.assign(audit, {
+                reservationVersion: res.reservationVersion, mathModelRunId, mathStatus: "FAILED",
+                restoreStatus: restoreOutcome.status, completedDate: ec.user.nowTimestamp,
+                errorMessage: String(e).slice(0, 255)
+            }))
         } finally {
             ec.message.clearErrors()
             ec.message.popErrors()

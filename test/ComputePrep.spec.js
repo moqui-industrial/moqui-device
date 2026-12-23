@@ -192,3 +192,74 @@ feature("ComputeServices.run#PreparedMathModel restores 220W and releases reserv
         res.statusId == "DrsReleased"
     }
 })
+
+feature("A check refuses a device below its bound, releases it, and the preparation is recorded", {
+    when() {
+        const setBound = value => lib.system(() => ec.service.sync().name("update#moqui.math.Parameter")
+            .parameters({parameterId: "CFG_GPU_READONLY_MEM", numericValue: value}).call())
+        setBound(1e12)
+        let err = null
+        try {
+            err = asUser("john.doe", () => {
+                try {
+                    ec.service.sync().name("moqui.device.ComputeServices.run#PreparedMathModel")
+                        .parameters({deviceId: "GPU_A", deviceRuleSetId: "GpuTrainReadOnly"}).call()
+                    return ec.message.hasError() ? ec.message.getErrorsString() : null
+                } catch (e) {
+                    return String(e) + ec.message.getErrorsString()
+                } finally {
+                    ec.message.clearErrors()
+                }
+            })
+        } finally {
+            setBound(1073741824)
+        }
+        const {res, runs} = lib.system(() => ({
+            res: ec.entity.find("moqui.device.DeviceReservation").condition("deviceId", "GPU_A").useCache(false).one(),
+            runs: ec.entity.find("moqui.device.DevicePreparationRun").condition("deviceId", "GPU_A")
+                .condition("deviceRuleSetId", "GpuTrainReadOnly").orderBy("-createdDate").useCache(false).list()
+        }))
+        return {err, res, failed: runs.find(r => r.mathStatus === "FAILED")}
+    },
+    then({err, res, failed}) {
+        err != null && err.includes("ASSERTION_FAILED: GpuFreeBytes min")
+        res.statusId == "DrsReleased"
+        failed != null
+        failed.errorMessage.includes("ASSERTION_FAILED")
+    }
+})
+
+feature("A reservation that expired without a release is reconciled before the device is reserved again", {
+    when() {
+        const acquire = owner => asUser("john.doe", () => {
+            try {
+                const out = ec.service.sync().name("moqui.device.ComputeServices.acquire#DeviceReservation")
+                    .parameters({deviceId: "GPU_B", ownerToken: owner, ttlSeconds: 300}).call()
+                const error = ec.message.hasError() ? ec.message.getErrorsString() : null
+                ec.message.clearErrors()
+                return error ? {error} : {version: Number(out.reservationVersion)}
+            } catch (e) {
+                const error = String(e) + ec.message.getErrorsString()
+                ec.message.clearErrors()
+                return {error}
+            }
+        })
+        const first = acquire("EXPIRING")
+        lib.system(() => ec.service.sync().name("update#moqui.device.DeviceReservation")
+            .parameters({deviceId: "GPU_B", expiresDate: ec.user.nowTimestamp}).call())
+        const refused = acquire("NEXT")
+        const reconciled = asUser("john.doe", () => ec.service.sync()
+            .name("moqui.device.ComputeServices.reconcile#DeviceReservation")
+            .parameters({deviceId: "GPU_B", note: "power limit read back at 250 W"}).call())
+        const again = acquire("AFTER")
+        asUser("john.doe", () => ec.service.sync().name("moqui.device.ComputeServices.release#DeviceReservation")
+            .parameters({deviceId: "GPU_B", ownerToken: "AFTER", reservationVersion: again.version}).call())
+        return {first, refused, reconciled, again}
+    },
+    then({first, refused, reconciled, again}) {
+        first.version > 0
+        refused.error.includes("DEVICE_LEASE_EXPIRED")
+        reconciled.reconciled == true
+        again.version == first.version + 1
+    }
+})

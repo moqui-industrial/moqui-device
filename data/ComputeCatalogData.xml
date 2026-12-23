@@ -19,13 +19,13 @@
     <moqui.math.ParameterDef parameterDefId="GpuPowerLimit" parameterTypeEnumId="PtNumberDecimal"
         parameterCode="gpuPowerLimit" parameterName="GPU Power Limit (W)" defaultTextValue="220" minValue="50" maxValue="600"
         description="Device power limit in Watts (used with alias requested and observed)."/>
-    <moqui.math.ParameterDef parameterDefId="GpuMinFreeBytes" parameterTypeEnumId="PtNumberInteger"
-        parameterCode="gpuMinFreeBytes" parameterName="GPU Minimum Free Memory (Bytes)" defaultTextValue="0" minValue="0"
-        description="Admission policy constraint for minimum free bytes."/>
-    <moqui.math.ParameterDef parameterDefId="GpuMaxTemperatureC" parameterTypeEnumId="PtNumberDecimal"
-        parameterCode="gpuMaxTemperatureC" parameterName="GPU Maximum Temperature (C)" defaultTextValue="85" minValue="0"
-        description="Admission policy constraint for maximum device temperature."/>
     <moqui.math.ParameterDef parameterDefId="GpuBackendProfile" parameterTypeEnumId="PtText"
         parameterCode="gpuBackendProfile" parameterName="GPU Backend Profile" defaultTextValue="cpu"
         description="Target backend profile (cpu, cuda, metal, vulkan)."/>
+    <moqui.math.ParameterDef parameterDefId="GpuDtype" parameterTypeEnumId="PtText"
+        parameterCode="gpuDtype" parameterName="GPU Data Type"
+        description="Element type of a run on the device (float64, float32, bfloat16, float16); without it the conf default."/>
+    <moqui.math.ParameterDef parameterDefId="GpuDeviceOrdinal" parameterTypeEnumId="PtNumberInteger"
+        parameterCode="gpuDeviceOrdinal" parameterName="GPU Device Ordinal" minValue="0"
+        description="Index of the device in its backend (cuda:0, cuda:1, ...); without it the conf default."/>
 </entity-facade-xml>

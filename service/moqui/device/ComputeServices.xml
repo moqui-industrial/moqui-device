@@ -36,6 +36,29 @@
         </out-parameters>
     </service>
 
+    <service verb="reconcile" noun="DeviceReservation" transaction="force-new">
+        <description>
+            Release a reservation whose restore failed, or that expired without a release, after an operator has checked
+            the device and put it back as it was: the note says what was checked.
+        </description>
+        <in-parameters>
+            <parameter name="deviceId" required="true"/>
+            <parameter name="note" required="true"/>
+        </in-parameters>
+        <out-parameters><parameter name="reconciled" type="Boolean"/></out-parameters>
+        <actions><script>
+            if (!ec.user.hasPermission("DEVICE_OPERATE")) throw new Error("Missing DEVICE_OPERATE")
+            const lease = ec.entity.find("moqui.device.DeviceReservation").condition("deviceId", deviceId)
+                .useCache(false).forUpdate(true).one()
+            const expired = lease &amp;&amp; lease.statusId === "DrsReserved" &amp;&amp; (lease.expiresDate == null ||
+                ec.user.timestampMillis(lease.expiresDate) &lt;= ec.user.timestampMillis(ec.user.nowTimestamp))
+            reconciled = !!lease &amp;&amp; (lease.statusId === "DrsRestoreFailed" || expired)
+            if (!reconciled) throw new Error("The reservation of " + deviceId + " is not to reconcile: it is active or released")
+            ec.service.sync().name("update#moqui.device.DeviceReservation").parameters({deviceId, statusId: "DrsReleased",
+                lastError: ("Reconciled by " + ec.user.username + ": " + note).slice(0, 255)}).disableAuthz().call()
+        </script></actions>
+    </service>
+
     <service verb="synchronize" noun="ReservedDevice" transaction="force-new">
         <description>Validate the active lease before notifying the installed post-commit synchronization rule.</description>
         <in-parameters>

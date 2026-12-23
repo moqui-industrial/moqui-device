@@ -14,7 +14,6 @@
     <moqui.math.Parameter parameterId="GPU_A_PWR_OBS" deviceId="GPU_A" parameterDefId="GpuPowerLimit" parameterAlias="observed" numericValue="220"/>
     <moqui.math.Parameter parameterId="GPU_A_FREE_MEM" deviceId="GPU_A" parameterDefId="GpuFreeBytes" parameterAlias="observed" numericValue="8589934592"/>
     <moqui.math.Parameter parameterId="GPU_A_TEMP" deviceId="GPU_A" parameterDefId="GpuTemperatureC" parameterAlias="observed" numericValue="42"/>
-    <moqui.math.Parameter parameterId="GPU_A_MIN_FREE" deviceId="GPU_A" parameterDefId="GpuMinFreeBytes" numericValue="1073741824"/>
     <moqui.math.Parameter parameterId="GPU_A_BACKEND" deviceId="GPU_A" parameterDefId="GpuBackendProfile" symbolicValue="cpu"/>
 
     <!-- Independent initial state of the simulated hardware, used once per driver process. -->
@@ -27,7 +26,9 @@
     <moqui.math.Parameter parameterId="CFG_GPU_TRAIN_180W_PWR" deviceConfigId="CFG_GPU_TRAIN_180W" parameterDefId="GpuPowerLimit" parameterAlias="requested" numericValue="180"/>
 
     <moqui.device.DeviceConfig deviceConfigId="CFG_GPU_READONLY" configName="GPU Read-Only Admission" deviceTypeEnumId="DtGPU"/>
-    <moqui.math.Parameter parameterId="CFG_GPU_READONLY_MEM" deviceConfigId="CFG_GPU_READONLY" parameterDefId="GpuMinFreeBytes" numericValue="1073741824"/>
+    <!-- A check's bounds: the observed ParameterDef with the alias min (value >= bound) or max (value <= bound) -->
+    <moqui.math.Parameter parameterId="CFG_GPU_READONLY_MEM" deviceConfigId="CFG_GPU_READONLY" parameterDefId="GpuFreeBytes" parameterAlias="min" numericValue="1073741824"/>
+    <moqui.math.Parameter parameterId="CFG_GPU_READONLY_TEMP" deviceConfigId="CFG_GPU_READONLY" parameterDefId="GpuTemperatureC" parameterAlias="max" numericValue="85"/>
 
     <!-- RuleSet & Tasks -->
     <moqui.device.DeviceRuleSet deviceRuleSetId="GpuTrainPrep" purposeEnumId="DrspConfiguration" deviceId="AI_LAB"
@@ -77,7 +78,6 @@
     <moqui.math.Parameter parameterId="GPU_B_PWR_OBS" deviceId="GPU_B" parameterDefId="GpuPowerLimit" parameterAlias="observed" numericValue="250"/>
     <moqui.math.Parameter parameterId="GPU_B_FREE_MEM" deviceId="GPU_B" parameterDefId="GpuFreeBytes" parameterAlias="observed" numericValue="8589934592"/>
     <moqui.math.Parameter parameterId="GPU_B_TEMP" deviceId="GPU_B" parameterDefId="GpuTemperatureC" parameterAlias="observed" numericValue="42"/>
-    <moqui.math.Parameter parameterId="GPU_B_MIN_FREE" deviceId="GPU_B" parameterDefId="GpuMinFreeBytes" numericValue="1073741824"/>
     <moqui.math.Parameter parameterId="GPU_B_BACKEND" deviceId="GPU_B" parameterDefId="GpuBackendProfile" symbolicValue="cpu"/>
     <moqui.device.DeviceRuleSet deviceRuleSetId="GpuTrainPrepB" purposeEnumId="DrspConfiguration" deviceId="GPU_B"
         sequenceNum="15" ruleSetName="GPU B Training Preparation" fromDate="2026-01-01 00:00:00"/>

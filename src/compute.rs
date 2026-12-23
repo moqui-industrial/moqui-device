@@ -386,9 +386,15 @@ pub fn acquire_reservation(
             )));
         }
         if status == "DrsReserved" {
-            return Err(Error::new(format!(
-                "DEVICE_BUSY: Device {device_id} has an outstanding reservation"
-            )));
+            // a lease that ran out was never released: its configuration may not be restored
+            let expired = row.get("expiresDate").is_none_or(|e| value_as_millis(e) <= now_ms);
+            return Err(Error::new(if expired {
+                format!(
+                    "DEVICE_LEASE_EXPIRED: The reservation of device {device_id} expired without a release; reconcile it before reuse"
+                )
+            } else {
+                format!("DEVICE_BUSY: Device {device_id} has an outstanding reservation")
+            }));
         }
     }
 
