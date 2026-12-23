@@ -84,37 +84,36 @@ feature("ComputeServices.run#PreparedMathModel refuses caller without DEVICE_OPE
     }
 })
 
-feature("DeviceReservation rejects concurrent owner while active", {
+feature("Only one concurrent transaction acquires a device reservation", {
     when() {
-        return asUser("john.doe", () => {
-            const owner = ec.service.sync().name("moqui.device.ComputeServices.acquire#DeviceReservation").parameters({
-                deviceId: "GPU_A",
-                ownerToken: "OWNER_1",
-                ttlSeconds: 300
-            }).call()
-            let err = null
-            try {
-                ec.service.sync().name("moqui.device.ComputeServices.acquire#DeviceReservation").parameters({
-                    deviceId: "GPU_A",
-                    ownerToken: "OWNER_2",
-                    ttlSeconds: 300
-                }).call()
-            } catch (e) {
-                err = String(e)
-            }
-            if (!err && ec.message.hasError()) {
-                err = ec.message.getErrorsString()
-                ec.message.clearErrors()
-            }
-            ec.service.sync().name("moqui.device.ComputeServices.release#DeviceReservation").parameters({
-                deviceId: "GPU_A",
-                ownerToken: "OWNER_1", reservationVersion: owner.reservationVersion
-            }).call()
-            return {err}
-        })
+        const outcomes = parallel(2, (threadNum) => {
+            const helpers = ec.resource.script("component://moqui-device/test/Devices/DevicesSpecLib.js")
+            return helpers.asUser("john.doe", () => {
+                const ownerToken = "CONCURRENT_" + threadNum
+                try {
+                    const out = ec.service.sync().name("moqui.device.ComputeServices.acquire#DeviceReservation")
+                        .parameters({deviceId: "GPU_A", ownerToken, ttlSeconds: 300}).call()
+                    if (!ec.message.hasError()) return {ownerToken, version: Number(out.reservationVersion)}
+                    const error = ec.message.getErrorsString()
+                    ec.message.clearErrors()
+                    return {error}
+                } catch (e) {
+                    const error = String(e) + ec.message.getErrorsString()
+                    ec.message.clearErrors()
+                    return {error}
+                }
+            })
+        }, {}, {transaction: false})
+        const winners = outcomes.filter(o => o.version > 0)
+        for (const winner of winners) {
+            asUser("john.doe", () => ec.service.sync().name("moqui.device.ComputeServices.release#DeviceReservation")
+                .parameters({deviceId: "GPU_A", ownerToken: winner.ownerToken, reservationVersion: winner.version}).call())
+        }
+        return {winners, busy: outcomes.filter(o => String(o.error).includes("DEVICE_BUSY"))}
     },
-    then({err}) {
-        err != null && err.includes("DEVICE_BUSY")
+    then({winners, busy}) {
+        winners.length == 1
+        busy.length == 1
     }
 })
 

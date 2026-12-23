@@ -28,6 +28,7 @@ pub struct SimGpuState {
     pub clock_ms: i64,
     pub writable: bool,
     pub fail_writes: bool,
+    pub ack_without_update: bool,
     pub stale_reads: bool,
 }
 
@@ -43,6 +44,7 @@ impl Default for SimGpuState {
             clock_ms: 1_766_400_000_000,
             writable: true,
             fail_writes: false,
+            ack_without_update: false,
             stale_reads: false,
         }
     }
@@ -85,11 +87,31 @@ pub fn run_request(
     _service: &ServiceInfo<'_>,
     params: &Parameters,
 ) -> Result<Parameters, Error> {
+    if !moqui_core::user::has_permission("DEVICE_OPERATE")? {
+        return Err(Error::new("DEVICE_AUTHZ: Missing DEVICE_OPERATE permission"));
+    }
     let device_id = nested_str(params, "device", "deviceId");
     let request_name = nested_str(params, "request", "requestName");
     let request_type = nested_str(params, "request", "requestTypeEnumId");
     if device_id.is_empty() || request_name.is_empty() {
         return Err(Error::new("deviceId and requestName are required"));
+    }
+
+    if !SIM_STATE.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&device_id) {
+        let ef = ec.factory().entity().ok_or_else(|| Error::new("Entity Engine is not installed"))?;
+        let initial = ef.find("moqui.math.Parameter")?
+            .eq("deviceId", Value::string(&device_id))
+            .eq("parameterDefId", Value::string("SimGpuInitialLimit"))
+            .use_cache(false).one()?
+            .and_then(|row| row.get("numericValue").and_then(|value| match value {
+                Value::F64(v) => Some(*v),
+                Value::Decimal(v) => v.to_string().parse().ok(),
+                _ => None,
+            }))
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| Error::new(format!("Missing simulator initial power limit for {device_id}")))?;
+        SIM_STATE.lock().unwrap_or_else(|e| e.into_inner()).entry(device_id.clone())
+            .or_insert_with(|| SimGpuState { power_limit_w: initial, power_w: initial, ..SimGpuState::default() });
     }
 
     let items = params
@@ -158,6 +180,28 @@ pub fn run_request(
             }
         }
         "DrtWrite" => {
+            let ef = ec
+                .factory()
+                .entity()
+                .ok_or_else(|| Error::new("Entity Engine is not installed"))?;
+            let now_ms = value_as_millis(&moqui_core::user::now_value());
+            let lease = ef
+                .find("moqui.device.DeviceReservation")?
+                .eq("deviceId", Value::string(&device_id))
+                .use_cache(false)
+                .one()?
+                .ok_or_else(|| {
+                    Error::new(format!(
+                        "DEVICE_RESERVATION_REQUIRED: No active DeviceReservation for write on {device_id}"
+                    ))
+                })?;
+            let lease_status = lease.get("statusId").and_then(Value::as_str).unwrap_or("");
+            let lease_exp = lease.get("expiresDate").map(value_as_millis).unwrap_or(0);
+            if lease_status != "DrsReserved" || lease_exp <= now_ms {
+                return Err(Error::new(format!(
+                    "DEVICE_RESERVATION_REQUIRED: Device {device_id} reservation is not active (status={lease_status})"
+                )));
+            }
             for item in &items {
                 let param_id = val_field_string(item, "parameterId").unwrap_or_default();
                 let query = val_field_string(item, "query").unwrap_or_default();
@@ -176,6 +220,7 @@ pub fn run_request(
                 let p_row = ef
                     .find("moqui.math.Parameter")?
                     .eq("parameterId", Value::string(&param_id))
+                    .eq("deviceId", Value::string(&device_id))
                     .use_cache(false)
                     .one()?
                     .ok_or_else(|| Error::new(format!("Parameter {param_id} not found")))?;
@@ -211,8 +256,10 @@ pub fn run_request(
                             "Device {device_id} refused power limit write (read-only or fault)"
                         )));
                     }
-                    st.power_limit_w = target_w;
-                    st.power_w = target_w;
+                    if !st.ack_without_update {
+                        st.power_limit_w = target_w;
+                        st.power_w = target_w;
+                    }
                     st.clock_ms += 100;
                     Ok(())
                 })?;
@@ -264,16 +311,6 @@ pub fn run_request(
     Ok(out)
 }
 
-static RESERVATION_LOCKS: LazyLock<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn reservation_lock_for(device_id: &str) -> std::sync::Arc<Mutex<()>> {
-    let mut map = RESERVATION_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
-    map.entry(device_id.to_string())
-        .or_insert_with(|| std::sync::Arc::new(Mutex::new(())))
-        .clone()
-}
-
 fn value_as_i64(v: &Value) -> Option<i64> {
     match v {
         Value::I64(n) => Some(*n),
@@ -313,9 +350,6 @@ pub fn acquire_reservation(
         .filter(|&n| n > 0)
         .ok_or_else(|| Error::new("ttlSeconds (> 0) is required"))?;
 
-    let dev_lock = reservation_lock_for(&device_id);
-    let _guard = dev_lock.lock().unwrap_or_else(|e| e.into_inner());
-
     let ef = ec
         .factory()
         .entity()
@@ -330,6 +364,13 @@ pub fn acquire_reservation(
         _ => Value::I64(now_ms + ttl_s * 1000),
     };
 
+    // Serialize the first acquisition across server processes, before a lease row exists.
+    ef.find("moqui.device.Device")?
+        .eq("deviceId", Value::string(&device_id))
+        .for_update(true)
+        .use_cache(false)
+        .one()?
+        .ok_or_else(|| Error::new(format!("Unknown device {device_id}")))?;
     let cur = ef
         .find("moqui.device.DeviceReservation")?
         .eq("deviceId", Value::string(&device_id))
@@ -345,13 +386,9 @@ pub fn acquire_reservation(
             )));
         }
         if status == "DrsReserved" {
-            let cur_owner = row.get("ownerToken").and_then(Value::as_str).unwrap_or("");
-            let exp_ms = row.get("expiresDate").map(value_as_millis).unwrap_or(0);
-            if cur_owner != owner_token && exp_ms > now_ms {
-                return Err(Error::new(format!(
-                    "DEVICE_BUSY: Device {device_id} is reserved by {cur_owner}"
-                )));
-            }
+            return Err(Error::new(format!(
+                "DEVICE_BUSY: Device {device_id} has an outstanding reservation"
+            )));
         }
     }
 
@@ -375,20 +412,7 @@ pub fn acquire_reservation(
     );
     svc_in.insert("lastError".into(), Value::Null);
 
-    if let Some(prev_row) = cur {
-        let prev_ver = prev_row.get("version").and_then(value_as_i64).unwrap_or(0);
-        // Double-check optimistic version before update
-        let updated = ef
-            .find("moqui.device.DeviceReservation")?
-            .eq("deviceId", Value::string(&device_id))
-            .eq("version", Value::I64(prev_ver))
-            .use_cache(false)
-            .one()?;
-        if updated.is_none() {
-            return Err(Error::new(format!(
-                "DEVICE_BUSY: Concurrent modification detected on {device_id}"
-            )));
-        }
+    if cur.is_some() {
         moqui_core::service::call::sync_with(
             "update#moqui.device.DeviceReservation",
             &svc_in,
@@ -421,6 +445,9 @@ pub fn release_reservation(
     _service: &ServiceInfo<'_>,
     params: &Parameters,
 ) -> Result<Parameters, Error> {
+    if !moqui_core::user::has_permission("DEVICE_OPERATE")? {
+        return Err(Error::new("DEVICE_AUTHZ: Missing DEVICE_OPERATE permission"));
+    }
     let device_id = nested_str(params, "device", "deviceId");
     let owner_token = nested_str(params, "reservation", "ownerToken");
     let req_ver = params.get("reservationVersion").and_then(value_as_i64);
@@ -435,9 +462,6 @@ pub fn release_reservation(
         .get("lastError")
         .cloned()
         .unwrap_or(Value::Null);
-
-    let dev_lock = reservation_lock_for(&device_id);
-    let _guard = dev_lock.lock().unwrap_or_else(|e| e.into_inner());
 
     let ef = ec
         .factory()
@@ -454,8 +478,8 @@ pub fn release_reservation(
     if let Some(row) = cur {
         let cur_owner = row.get("ownerToken").and_then(Value::as_str).unwrap_or("");
         let cur_ver = row.get("version").and_then(value_as_i64);
-        let ver_ok = req_ver.map(|v| Some(v) == cur_ver).unwrap_or(true);
-        if cur_owner == owner_token && ver_ok {
+        let ver_ok = req_ver.is_some() && req_ver == cur_ver;
+        if cur_owner == owner_token && ver_ok && row.get("statusId").and_then(Value::as_str) == Some("DrsReserved") {
             let status_id = if restore_failed { "DrsRestoreFailed" } else { "DrsReleased" };
             let mut upd = Parameters::new();
             upd.insert("deviceId".into(), Value::string(&device_id));

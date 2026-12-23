@@ -35,35 +35,32 @@ function confVal(key, requiredDesc) {
 
 function isActiveRange(row, tMs) {
     if (row.fromDate && tsMillis(row.fromDate) > tMs) return false
-    if (row.thruDate && tsMillis(row.thruDate) < tMs) return false
+    if (row.thruDate && tsMillis(row.thruDate) <= tMs) return false
     return true
 }
 
 function expandGroupMembers(rootGroupId, tMs) {
-    const visited = {}
-    const queue = [rootGroupId]
-    const devices = {}
-    while (queue.length > 0) {
-        const gid = queue.shift()
-        if (visited[gid]) continue
-        visited[gid] = true
+    const complete = new Set()
+    const active = new Set()
+    const devices = Object.create(null)
+    function visit(gid) {
+        if (active.has(gid)) throw new Error("DEVICE_GROUP_CYCLE: " + gid)
+        if (complete.has(gid)) return
+        active.add(gid)
         const members = ec.entity.find("moqui.device.DeviceGroupMember")
             .condition("deviceId", gid).useCache(false).list()
-        for (const m of members) {
-            if (!isActiveRange(m, tMs)) continue
-            const childId = m.memberDeviceId
-            if (!childId) continue
-            devices[childId] = true
-            const childGroup = ec.entity.find("moqui.device.DeviceGroup")
-                .condition("deviceId", childId).useCache(false).one()
-            if (childGroup) {
-                if (visited[childId]) {
-                    throw new Error("DEVICE_GROUP_CYCLE: Cycle detected in DeviceGroup " + childId)
-                }
-                queue.push(childId)
-            }
+        for (const member of members) {
+            if (member.statusId && member.statusId !== "DgmsAlive") continue
+            const id = member.memberDeviceId
+            const child = ec.entity.find("moqui.device.Device").condition("deviceId", id).useCache(false).one()
+            if (!child || !isActiveRange(child, tMs)) continue
+            devices[id] = true
+            if (ec.entity.find("moqui.device.DeviceGroup").condition("deviceId", id).useCache(false).one()) visit(id)
         }
+        active.delete(gid)
+        complete.add(gid)
     }
+    visit(rootGroupId)
     return devices
 }
 
@@ -100,20 +97,12 @@ function collectRuleTree(ruleSetId, requestedRuleId, targetDeviceId, tMs) {
     const ordered = []
     const seen = {}
     function visit(rule) {
-        if (!rule || seen[rule.deviceRuleId]) return
+        if (seen[rule.deviceRuleId]) throw new Error("RULE_CYCLE: " + rule.deviceRuleId)
         seen[rule.deviceRuleId] = true
-        if (rule.isEnabled === "N" || !isActiveRange(rule, tMs)) {
-            if (requestedRuleId && rule.deviceRuleId === requestedRuleId) {
-                throw new Error("RULE_EXPIRED: DeviceRule " + rule.deviceRuleId + " is expired or disabled")
-            }
-            return
-        }
-        if (rule.deviceId && !deviceMatchesScope(rule.deviceId, targetDeviceId, tMs)) {
-            if (requestedRuleId && rule.deviceRuleId === requestedRuleId) {
-                throw new Error("RULE_DEVICE_MISMATCH: Rule targets " + rule.deviceId + ", not " + targetDeviceId)
-            }
-            return
-        }
+        if (rule.isEnabled === "N" || !isActiveRange(rule, tMs))
+            throw new Error("RULE_EXPIRED: " + rule.deviceRuleId)
+        if (rule.deviceId && !deviceMatchesScope(rule.deviceId, targetDeviceId, tMs))
+            throw new Error("RULE_DEVICE_MISMATCH: " + rule.deviceRuleId)
         ordered.push(rule)
         const kids = childrenOf[rule.deviceRuleId] || []
         for (const k of kids) visit(k)
@@ -124,54 +113,15 @@ function collectRuleTree(ruleSetId, requestedRuleId, targetDeviceId, tMs) {
         if (!start) throw new Error("RULE_NOT_FOUND: DeviceRule " + requestedRuleId + " not in " + ruleSetId)
         visit(start)
     } else {
-        for (const r of roots) visit(r)
+        if (roots.length !== 1) throw new Error("Select an explicit task for " + ruleSetId)
+        visit(roots[0])
+        if (ordered.length !== allRules.length) throw new Error("Disconnected rule tree: " + ruleSetId)
     }
 
     if (ordered.length === 0) {
         throw new Error("RULE_NOT_FOUND: No active applicable DeviceRule for " + ruleSetId + " on " + targetDeviceId)
     }
     return ordered
-}
-
-function loadDeviceRequests(deviceId) {
-    const reqs = ec.entity.find("moqui.device.DeviceRequest")
-        .condition("deviceId", deviceId)
-        .useCache(false)
-        .list()
-    const readReqs = []
-    const writeReqs = []
-    for (const r of reqs) {
-        if (r.isEnabled === "N") continue
-        const items = ec.entity.find("moqui.device.DeviceRequestItem")
-            .condition("requestName", r.requestName)
-            .orderBy("sequenceNum")
-            .useCache(false)
-            .list()
-        const paramIds = {}
-        for (const it of items) {
-            if (it.parameterId) paramIds[it.parameterId] = true
-        }
-        const entry = { request: r, items: items, paramIds: paramIds }
-        if (r.requestTypeEnumId === "DrtRead") {
-            readReqs.push(entry)
-        } else if (r.requestTypeEnumId === "DrtWrite" || r.requestTypeEnumId === "DrtConfigWrite") {
-            writeReqs.push(entry)
-        }
-    }
-    return { readReqs: readReqs, writeReqs: writeReqs }
-}
-
-function findRequestsForParams(reqEntries, paramIds) {
-    const out = []
-    for (const e of reqEntries) {
-        for (const pid of paramIds) {
-            if (e.paramIds[pid]) {
-                out.push(e)
-                break
-            }
-        }
-    }
-    return out
 }
 
 function findTargetDeviceParams(deviceId, deviceConfigId) {
@@ -207,33 +157,33 @@ function snapshotParam(dp) {
     }
 }
 
-function readObservedValues(readEntries) {
-    const observed = {}
-    for (const e of readEntries) {
-        const res = ec.service.sync().name("moqui.device.DeviceServices.run#DeviceRequest")
-            .parameters({ requestName: e.request.requestName }).call()
-        if (ec.message.hasError()) {
-            throw new Error("DEVICE_READ_FAILED: " + ec.message.getErrorsString())
-        }
-        if (res && res.samples) {
-            for (const s of res.samples) {
-                if (s.parameterId && s.value != null) {
-                    observed[s.parameterId] = toNum(s.value)
-                }
-            }
-        }
+// A deployment's post-commit rule supplies fresh samples for the active assignment.
+function sampleDevice(lease, writeDesired, lastSeen) {
+    const out = ec.service.sync().name("moqui.device.ComputeServices.synchronize#ReservedDevice")
+        .parameters(Object.assign({writeDesired}, lease)).call()
+    if (ec.message.hasError() || !out?.samples?.length)
+        throw new Error("DEVICE_SYNC_FAILED: " + ec.message.getErrorsString())
+    const values = {}
+    for (const sample of out.samples) {
+        const stamp = Number(sample.sourceTime)
+        const id = sample.parameterId
+        if (!id || sample.deviceId !== lease.deviceId || sample.quality !== "GOOD" ||
+                sample.sourceTime == null || !Number.isFinite(stamp) || stamp <= (lastSeen[id] ?? -Infinity) ||
+                sample.value == null || !Number.isFinite(toNum(sample.value)))
+            throw new Error("Invalid or stale sample on " + lease.deviceId + ": " + id)
+        lastSeen[id] = stamp
+        values[id] = toNum(sample.value)
     }
-    return observed
+    return values
 }
 
-function restoreMutations(appliedMutations, devReqs, defaultTol, runDevice) {
+function restoreMutations(appliedMutations, synchronize, defaultTol, runDevice) {
     if (appliedMutations.length === 0) {
         return { status: "SKIPPED", restoredCount: 0 }
     }
     const restoredSnapshots = []
     for (let i = appliedMutations.length - 1; i >= 0; i--) {
         const mut = appliedMutations[i]
-        const pids = []
         for (const snap of mut.snapshots) {
             ec.service.sync().name("update#moqui.math.Parameter").parameters({
                 parameterId: snap.parameterId,
@@ -245,18 +195,7 @@ function restoreMutations(appliedMutations, devReqs, defaultTol, runDevice) {
             if (ec.message.hasError()) {
                 throw new Error("RESTORE_TWIN_FAILED: " + ec.message.getErrorsString())
             }
-            pids.push(snap.parameterId)
             restoredSnapshots.push({ snap: snap, tol: mut.tol != null ? mut.tol : defaultTol })
-        }
-        if (runDevice !== "N") {
-            const writeReqs = findRequestsForParams(devReqs.writeReqs, pids)
-            for (const we of writeReqs) {
-                ec.service.sync().name("moqui.device.DeviceServices.run#DeviceRequest")
-                    .parameters({ requestName: we.request.requestName }).call()
-                if (ec.message.hasError()) {
-                    throw new Error("RESTORE_WRITE_FAILED: " + ec.message.getErrorsString())
-                }
-            }
         }
     }
 
@@ -269,26 +208,17 @@ function restoreMutations(appliedMutations, devReqs, defaultTol, runDevice) {
     }
 
     // Verify every restored numeric parameter on the device
-    const allPids = []
     const devParamsByDef = {}
     const devParams = ec.entity.find("moqui.math.Parameter")
         .condition("deviceId", appliedMutations[0].deviceId)
         .useCache(false)
         .list()
     for (const dp of devParams) {
-        allPids.push(dp.parameterId)
         if (!devParamsByDef[dp.parameterDefId]) devParamsByDef[dp.parameterDefId] = []
         devParamsByDef[dp.parameterDefId].push(dp)
     }
 
-    const obsPids = []
-    for (const rs of restoredSnapshots) {
-        obsPids.push(rs.snap.parameterId)
-        const siblings = devParamsByDef[rs.snap.parameterDefId] || []
-        for (const sib of siblings) obsPids.push(sib.parameterId)
-    }
-    const verifyReqs = findRequestsForParams(devReqs.readReqs, obsPids)
-    const observed = readObservedValues(verifyReqs)
+    const observed = synchronize(true)
 
     let verifiedCount = 0
     for (const rs of restoredSnapshots) {
@@ -338,12 +268,12 @@ function runPreparedMathModel(p) {
 
     const tMs = nowMs()
     const device = ec.entity.find("moqui.device.Device").condition("deviceId", p.deviceId).useCache(false).one()
-    if (!device || device.isEnabled === "N") {
+    if (!device || !isActiveRange(device, tMs)) {
         throw new Error("DEVICE_UNAVAILABLE: Device " + p.deviceId + " is missing or disabled")
     }
     const ruleSet = ec.entity.find("moqui.device.DeviceRuleSet")
         .condition("deviceRuleSetId", p.deviceRuleSetId).useCache(false).one()
-    if (!ruleSet || ruleSet.isEnabled === "N") {
+    if (!ruleSet || !isActiveRange(ruleSet, tMs)) {
         throw new Error("RULESET_UNAVAILABLE: DeviceRuleSet " + p.deviceRuleSetId + " is missing or disabled")
     }
     if (ruleSet.deviceId && !deviceMatchesScope(ruleSet.deviceId, p.deviceId, tMs)) {
@@ -355,6 +285,8 @@ function runPreparedMathModel(p) {
     // Dry-run config validation before reservation or hardware I/O
     for (const rule of rules) {
         if (!rule.deviceConfigId) continue
+        const cfg = ec.entity.find("moqui.device.DeviceConfig").condition("deviceConfigId", rule.deviceConfigId).useCache(false).one()
+        if (!cfg || !isActiveRange(cfg, tMs)) throw new Error("Invalid configuration " + rule.deviceConfigId)
         const dry = ec.service.sync().name("moqui.device.DeviceServices.apply#DeviceConfig").parameters({
             deviceConfigId: rule.deviceConfigId,
             deviceId: p.deviceId,
@@ -375,36 +307,22 @@ function runPreparedMathModel(p) {
         }
     }
 
-    const devReqs = loadDeviceRequests(p.deviceId)
     const prepId = "PREP_" + ec.entity.sequencedIdPrimary("moqui.device.DevicePreparationRun", null, null)
     const ownerToken = prepId
-
-    // Pre-read initial observed parameters via DrtRead requests
-    let initialObserved = {}
-    let previousPowerLimit = null
-    if (p.runDevice !== "N" && devReqs.readReqs.length > 0) {
-        initialObserved = readObservedValues(devReqs.readReqs)
-        const devParams = ec.entity.find("moqui.math.Parameter")
-            .condition("deviceId", p.deviceId).useCache(false).list()
-        for (const dp of devParams) {
-            if (dp.parameterDefId === "GpuPowerLimit" && initialObserved[dp.parameterId] != null) {
-                previousPowerLimit = initialObserved[dp.parameterId]
-                break
-            }
-        }
-    }
 
     // Acquire persistent reservation atomically
     const res = ec.service.sync().name("moqui.device.ComputeServices.acquire#DeviceReservation").parameters({
         deviceId: p.deviceId,
         ownerToken: ownerToken,
-        ttlSeconds: p.ttlSeconds || ttlDefault,
-        previousPowerLimit: previousPowerLimit
+        ttlSeconds: p.ttlSeconds ?? ttlDefault
     }).call()
     if (ec.message.hasError() || !res || res.reservationVersion == null) {
         throw new Error("RESERVATION_FAILED: " + (ec.message.hasError() ? ec.message.getErrorsString() : "missing reservationVersion"))
     }
 
+    const lastSeen = {}
+    const lease = {deviceId: p.deviceId, ownerToken, reservationVersion: res.reservationVersion}
+    const synchronize = writeDesired => sampleDevice(lease, writeDesired, lastSeen)
     const appliedMutations = []
     let mathOutcome = null
     let mathModelRunId = null
@@ -414,22 +332,30 @@ function runPreparedMathModel(p) {
     let mainErr = null
 
     try {
+        let observed = p.runDevice === "N" ? {} : synchronize(false)
         for (const rule of rules) {
             if (!rule.deviceConfigId) continue
             const tol = rule.floatingPointTolerance != null ? toNum(rule.floatingPointTolerance) : tolDefault
             const isApply = rule.ruleTypeEnumId === "DrtApplyConfig"
             const isAssert = rule.ruleTypeEnumId === "DrtAssertConfig"
 
+            if (isApply && p.runDevice === "N") {
+                if (p.mathModelId || p.mathModelDefId) throw new Error("ADMISSION_FAILED: Device writes are disabled")
+                continue
+            }
             if (isApply) {
                 const pairs = findTargetDeviceParams(p.deviceId, rule.deviceConfigId)
                 const snapshots = []
-                const mutatedPids = []
                 const targetsByDef = {}
                 for (const pair of pairs) {
                     const snap = snapshotParam(pair.deviceParam)
-                    // If initial hardware read observed this def, prefer physical initial value for observed restore check
+                    if (snap.numericValue != null) {
+                        const actual = ec.entity.find("moqui.math.Parameter").condition("deviceId", p.deviceId)
+                            .condition("parameterDefId", snap.parameterDefId).condition("parameterAlias", "observed").useCache(false).one()
+                        if (!actual || observed[actual.parameterId] == null || Math.abs(observed[actual.parameterId] - snap.numericValue) > tol)
+                            throw new Error("Unconfirmed previous value for " + snap.parameterId)
+                    }
                     snapshots.push(snap)
-                    mutatedPids.push(pair.deviceParam.parameterId)
                     if (pair.configParam.numericValue != null) {
                         targetsByDef[pair.configParam.parameterDefId] = toNum(pair.configParam.numericValue)
                     }
@@ -453,29 +379,17 @@ function runPreparedMathModel(p) {
                 }
 
                 if (p.runDevice !== "N") {
-                    const writeReqs = findRequestsForParams(devReqs.writeReqs, mutatedPids)
-                    for (const we of writeReqs) {
-                        ec.service.sync().name("moqui.device.DeviceServices.run#DeviceRequest")
-                            .parameters({ requestName: we.request.requestName }).call()
-                        if (ec.message.hasError()) {
-                            throw new Error("DEVICE_WRITE_FAILED: " + ec.message.getErrorsString())
-                        }
-                    }
-
                     // Verify every written parameterDef against read requests
                     const devParams = ec.entity.find("moqui.math.Parameter")
                         .condition("deviceId", p.deviceId).useCache(false).list()
-                    const verifyPids = []
                     const pidsByDef = {}
                     for (const dp of devParams) {
                         if (targetsByDef[dp.parameterDefId] != null) {
-                            verifyPids.push(dp.parameterId)
                             if (!pidsByDef[dp.parameterDefId]) pidsByDef[dp.parameterDefId] = []
                             pidsByDef[dp.parameterDefId].push(dp.parameterId)
                         }
                     }
-                    const readReqs = findRequestsForParams(devReqs.readReqs, verifyPids)
-                    const observed = readObservedValues(readReqs)
+                    observed = synchronize(true)
                     for (const defId of Object.keys(targetsByDef)) {
                         const targetVal = targetsByDef[defId]
                         let got = null
@@ -492,27 +406,22 @@ function runPreparedMathModel(p) {
                         }
                     }
                 }
-            } else if (isAssert && p.runDevice !== "N") {
+            } else if ((isAssert || rule.ruleTypeEnumId === "DrtCheckCompliance") && p.runDevice !== "N") {
                 const pairs = findTargetDeviceParams(p.deviceId, rule.deviceConfigId)
-                const assertPids = []
-                const targetsByDef = {}
+                const deviceParams = ec.entity.find("moqui.math.Parameter").condition("deviceId", p.deviceId).useCache(false).list()
                 for (const pair of pairs) {
-                    assertPids.push(pair.deviceParam.parameterId)
-                    if (pair.configParam.numericValue != null) {
-                        targetsByDef[pair.configParam.parameterDefId] = toNum(pair.configParam.numericValue)
-                    }
-                }
-                const readReqs = findRequestsForParams(devReqs.readReqs, assertPids)
-                const observed = readObservedValues(readReqs)
-                for (const pair of pairs) {
-                    const defId = pair.configParam.parameterDefId
-                    if (targetsByDef[defId] == null) continue
-                    const got = observed[pair.deviceParam.parameterId]
-                    if (got != null && Math.abs(got - targetsByDef[defId]) > tol) {
-                        throw new Error(
-                            "ASSERTION_FAILED: Observed " + defId + "=" + got + " != expected " + targetsByDef[defId]
-                        )
-                    }
+                    if (pair.configParam.numericValue == null) continue
+                    const required = toNum(pair.configParam.numericValue)
+                    const limit = pair.configParam.parameterDefId
+                    const measurement = limit === "GpuMinFreeBytes" ? "GpuFreeBytes" : limit === "GpuMaxTemperatureC" ? "GpuTemperatureC" : limit
+                    const candidates = deviceParams.filter(dp => dp.parameterDefId === measurement &&
+                        observed[dp.parameterId] != null)
+                    if (candidates.length !== 1) throw new Error("Missing unambiguous observation for " + limit)
+                    const value = observed[candidates[0].parameterId]
+                    const valid = limit === "GpuMinFreeBytes" ? value >= required :
+                        limit === "GpuMaxTemperatureC" ? value <= required : Math.abs(value - required) <= tol
+                    if (!valid)
+                        throw new Error("ASSERTION_FAILED: " + pair.configParam.parameterDefId)
                 }
             }
         }
@@ -558,7 +467,7 @@ function runPreparedMathModel(p) {
 
         if (appliedMutations.length > 0) {
             try {
-                restoreOutcome = restoreMutations(appliedMutations, devReqs, tolDefault, p.runDevice)
+                restoreOutcome = restoreMutations(appliedMutations, synchronize, tolDefault, p.runDevice)
             } catch (re) {
                 restoreFailed = true
                 restoreErr = String(re)
@@ -588,7 +497,7 @@ function runPreparedMathModel(p) {
         try {
             if (appliedMutations.length > 0) {
                 try {
-                    restoreOutcome = restoreMutations(appliedMutations, devReqs, tolDefault, p.runDevice)
+                    restoreOutcome = restoreMutations(appliedMutations, synchronize, tolDefault, p.runDevice)
                 } catch (re) {
                     restoreFailed = true
                     restoreErr = String(re)

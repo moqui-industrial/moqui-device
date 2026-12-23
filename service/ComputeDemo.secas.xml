@@ -3,21 +3,24 @@
     <!-- The demo binds the twin synchronization event to its own catalogued messages.
          Each service call finishes its transaction before this rule can issue a write. -->
     <seca id="SimGpuSynchronize" service="moqui.device.ComputeServices.synchronize#ReservedDevice" when="post-commit">
-        <condition><expression>deviceId === "GPU_A"</expression></condition>
+        <condition><expression>(deviceId === "GPU_A" || deviceId === "GPU_B")</expression></condition>
         <actions><script><![CDATA[
             const dispatch = name => {
                 const req = ec.entity.find("moqui.device.DeviceRequest").condition("requestName", name)
                     .condition("deviceId", deviceId).useCache(false).one()
-                if (!req || req.isEnabled !== "Y") throw new Error("Missing enabled demo request " + name)
+                const now = ec.user.timestampMillis(ec.user.nowTimestamp)
+                if (!req || (req.fromDate && ec.user.timestampMillis(req.fromDate) > now) ||
+                        (req.thruDate && ec.user.timestampMillis(req.thruDate) <= now))
+                    throw new Error("Missing active demo request " + name)
                 return ec.service.sync().name("moqui.device.DeviceServices.run#DeviceRequest")
                     .parameters({requestName: name}).call()
             }
             if (writeDesired) {
-                const ack = dispatch("AccSetLimit")
+                const ack = dispatch(deviceId === "GPU_A" ? "AccSetLimit" : "AccSetLimitB")
                 if (ack.status !== "SUCCESS" || !ack.itemResults?.length ||
                         ack.itemResults.some(item => item.status !== "WRITTEN")) throw new Error("Device write failed")
             }
-            results.samples = dispatch("AccPreRead").samples
+            results.samples = dispatch(deviceId === "GPU_A" ? "AccPreRead" : "AccPreReadB").samples
         ]]></script></actions>
     </seca>
 </secas>

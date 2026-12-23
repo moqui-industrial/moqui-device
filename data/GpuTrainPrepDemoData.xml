@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <entity-facade-xml type="demo">
     <!-- F8 Integration Fixture: AI_LAB, GPU_A, RT_A, GpuTrainPrep (220 -> 180 -> 220 W) and read-only profile -->
-    <moqui.device.Device deviceId="AI_LAB" deviceName="AI Lab GPU Cluster" deviceTypeEnumId="DgtGpuCluster" statusId="DbsStandstill" isEnabled="Y"/>
-    <moqui.device.DeviceGroup deviceId="AI_LAB" groupName="AI Lab GPU Cluster" statusId="DgbsStandstill"/>
-    <moqui.device.Device deviceId="GPU_A" deviceName="Simulated Accelerator A" deviceTypeEnumId="DtGPU" statusId="DbsStandstill" isEnabled="Y"/>
-    <moqui.device.PhysicalDevice deviceId="GPU_A" serialNumber="SIM-GPU-A-0001" modelNumber="Simulated-GPU-A" hardwareUid="GPU-A-UUID-0001"/>
-    <moqui.device.Device deviceId="RT_A" deviceName="Candle Runtime A" deviceTypeEnumId="DtAIRuntime" statusId="DbsStandstill" isEnabled="Y"/>
-    <moqui.device.DeviceGroupMember deviceId="AI_LAB" memberDeviceId="GPU_A" statusId="DgmsAlive" fromDate="2026-01-01 00:00:00"/>
-    <moqui.device.DeviceGroupMember deviceId="AI_LAB" memberDeviceId="RT_A" statusId="DgmsAlive" fromDate="2026-01-01 00:00:00"/>
+    <moqui.device.Device deviceId="AI_LAB" description="AI Lab GPU Cluster" deviceTypeEnumId="DgtGpuCluster" statusId="DbsStandstill"/>
+    <moqui.device.DeviceGroup deviceId="AI_LAB" groupName="AI Lab GPU Cluster"/>
+    <moqui.device.Device deviceId="GPU_A" description="Simulated Accelerator A" deviceTypeEnumId="DtGPU" statusId="DbsStandstill"/>
+    <moqui.device.PhysicalDevice deviceId="GPU_A" serialNumber="SIM-GPU-A-0001" modelName="Simulated-GPU-A" uuid="GPU-A-UUID-0001"/>
+    <moqui.device.Device deviceId="RT_A" description="Candle Runtime A" deviceTypeEnumId="DtAIRuntime" statusId="DbsStandstill"/>
+    <moqui.device.DeviceGroupMember deviceId="AI_LAB" memberDeviceId="GPU_A" statusId="DgmsAlive"/>
+    <moqui.device.DeviceGroupMember deviceId="AI_LAB" memberDeviceId="RT_A" statusId="DgmsAlive"/>
 
     <!-- Pre-created device parameters for apply#DeviceConfig (F7) -->
     <moqui.math.Parameter parameterId="GPU_A_PWR_REQ" deviceId="GPU_A" parameterDefId="GpuPowerLimit" parameterAlias="requested" numericValue="220"/>
@@ -16,6 +16,11 @@
     <moqui.math.Parameter parameterId="GPU_A_TEMP" deviceId="GPU_A" parameterDefId="GpuTemperatureC" parameterAlias="observed" numericValue="42"/>
     <moqui.math.Parameter parameterId="GPU_A_MIN_FREE" deviceId="GPU_A" parameterDefId="GpuMinFreeBytes" numericValue="1073741824"/>
     <moqui.math.Parameter parameterId="GPU_A_BACKEND" deviceId="GPU_A" parameterDefId="GpuBackendProfile" symbolicValue="cpu"/>
+
+    <!-- Independent initial state of the simulated hardware, used once per driver process. -->
+    <moqui.math.ParameterDef parameterDefId="SimGpuInitialLimit" parameterTypeEnumId="PtNumberDecimal"
+        parameterCode="simGpuInitialLimit" parameterName="Simulated GPU Initial Power Limit"/>
+    <moqui.math.Parameter parameterId="GPU_A_SIM_INITIAL" deviceId="GPU_A" parameterDefId="SimGpuInitialLimit" numericValue="220"/>
 
     <!-- Recipe configurations -->
     <moqui.device.DeviceConfig deviceConfigId="CFG_GPU_TRAIN_180W" configName="GPU Train 180W" deviceTypeEnumId="DtGPU"/>
@@ -40,33 +45,34 @@
     <!-- Driver requests (F7) -->
     <moqui.device.DeviceRequest requestName="AccDiscover" deviceId="GPU_A" requestTypeEnumId="DrtDiscovery"
         purposeEnumId="DrpMonitoring" routerEnumId="DrrDirect" runServiceName="moqui.device.ComputeServices.run#ComputeRequest"
-        query="gpu:discover" isEnabled="Y"/>
+        query="gpu:discover"/>
     <moqui.device.DeviceRequest requestName="AccPreRead" deviceId="GPU_A" requestTypeEnumId="DrtRead"
         purposeEnumId="DrpMonitoring" routerEnumId="DrrDirect" runServiceName="moqui.device.ComputeServices.run#ComputeRequest"
-        isEnabled="Y"/>
+       />
     <moqui.device.DeviceRequestItem requestName="AccPreRead" parameterId="GPU_A_PWR_OBS" sequenceNum="1" query="gpu:power_limit"/>
     <moqui.device.DeviceRequestItem requestName="AccPreRead" parameterId="GPU_A_FREE_MEM" sequenceNum="2" query="gpu:free_bytes"/>
     <moqui.device.DeviceRequestItem requestName="AccPreRead" parameterId="GPU_A_TEMP" sequenceNum="3" query="gpu:temperature_c"/>
 
     <moqui.device.DeviceRequest requestName="AccSetLimit" deviceId="GPU_A" requestTypeEnumId="DrtWrite"
         purposeEnumId="DrpCommissioning" routerEnumId="DrrDirect" runServiceName="moqui.device.ComputeServices.run#ComputeRequest"
-        onlyChangedParameters="N" isEnabled="Y"/>
+        onlyChangedParameters="N"/>
     <moqui.device.DeviceRequestItem requestName="AccSetLimit" parameterId="GPU_A_PWR_REQ" sequenceNum="1" query="gpu:power_limit:requested"/>
 
     <moqui.device.DeviceRequest requestName="AccVerify" deviceId="GPU_A" requestTypeEnumId="DrtRead"
         purposeEnumId="DrpMonitoring" routerEnumId="DrrDirect" runServiceName="moqui.device.ComputeServices.run#ComputeRequest"
-        isEnabled="Y"/>
+       />
     <moqui.device.DeviceRequestItem requestName="AccVerify" parameterId="GPU_A_PWR_OBS" sequenceNum="1" query="gpu:power_limit"/>
 
     <moqui.device.DeviceRequest requestName="AccRestore" deviceId="GPU_A" requestTypeEnumId="DrtWrite"
         purposeEnumId="DrpCommissioning" routerEnumId="DrrDirect" runServiceName="moqui.device.ComputeServices.run#ComputeRequest"
-        onlyChangedParameters="N" isEnabled="Y"/>
+        onlyChangedParameters="N"/>
     <moqui.device.DeviceRequestItem requestName="AccRestore" parameterId="GPU_A_PWR_REQ" sequenceNum="1" query="gpu:power_limit:requested"/>
 
     <!-- Second simulated GPU (GPU_B) to prove zero demo-specific IDs in Compute.js (P0.1) -->
-    <moqui.device.Device deviceId="GPU_B" deviceName="Simulated Accelerator B" deviceTypeEnumId="DtGPU" statusId="DbsStandstill" isEnabled="Y"/>
-    <moqui.device.PhysicalDevice deviceId="GPU_B" serialNumber="SIM-GPU-B-0002" modelNumber="Simulated-GPU-B" hardwareUid="GPU-B-UUID-0002"/>
-    <moqui.device.DeviceGroupMember deviceId="AI_LAB" memberDeviceId="GPU_B" statusId="DgmsAlive" fromDate="2026-01-01 00:00:00"/>
+    <moqui.device.Device deviceId="GPU_B" description="Simulated Accelerator B" deviceTypeEnumId="DtGPU" statusId="DbsStandstill"/>
+    <moqui.device.PhysicalDevice deviceId="GPU_B" serialNumber="SIM-GPU-B-0002" modelName="Simulated-GPU-B" uuid="GPU-B-UUID-0002"/>
+    <moqui.device.DeviceGroupMember deviceId="AI_LAB" memberDeviceId="GPU_B" statusId="DgmsAlive"/>
+    <moqui.math.Parameter parameterId="GPU_B_SIM_INITIAL" deviceId="GPU_B" parameterDefId="SimGpuInitialLimit" numericValue="250"/>
     <moqui.math.Parameter parameterId="GPU_B_PWR_REQ" deviceId="GPU_B" parameterDefId="GpuPowerLimit" parameterAlias="requested" numericValue="250"/>
     <moqui.math.Parameter parameterId="GPU_B_PWR_OBS" deviceId="GPU_B" parameterDefId="GpuPowerLimit" parameterAlias="observed" numericValue="250"/>
     <moqui.math.Parameter parameterId="GPU_B_FREE_MEM" deviceId="GPU_B" parameterDefId="GpuFreeBytes" parameterAlias="observed" numericValue="8589934592"/>
@@ -80,12 +86,12 @@
         floatingPointTolerance="1.0" timeTolerance="5000" fromDate="2026-01-01 00:00:00"/>
     <moqui.device.DeviceRequest requestName="AccPreReadB" deviceId="GPU_B" requestTypeEnumId="DrtRead"
         purposeEnumId="DrpMonitoring" routerEnumId="DrrDirect" runServiceName="moqui.device.ComputeServices.run#ComputeRequest"
-        isEnabled="Y"/>
+       />
     <moqui.device.DeviceRequestItem requestName="AccPreReadB" parameterId="GPU_B_PWR_OBS" sequenceNum="1" query="gpu:power_limit"/>
     <moqui.device.DeviceRequestItem requestName="AccPreReadB" parameterId="GPU_B_FREE_MEM" sequenceNum="2" query="gpu:free_bytes"/>
     <moqui.device.DeviceRequestItem requestName="AccPreReadB" parameterId="GPU_B_TEMP" sequenceNum="3" query="gpu:temperature_c"/>
     <moqui.device.DeviceRequest requestName="AccSetLimitB" deviceId="GPU_B" requestTypeEnumId="DrtWrite"
         purposeEnumId="DrpCommissioning" routerEnumId="DrrDirect" runServiceName="moqui.device.ComputeServices.run#ComputeRequest"
-        onlyChangedParameters="N" isEnabled="Y"/>
+        onlyChangedParameters="N"/>
     <moqui.device.DeviceRequestItem requestName="AccSetLimitB" parameterId="GPU_B_PWR_REQ" sequenceNum="1" query="gpu:power_limit:requested"/>
 </entity-facade-xml>
