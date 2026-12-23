@@ -278,3 +278,58 @@ feature("An NVIDIA request reads through nvidia-smi and never falls back to the 
         noUuid.error.includes("has no PhysicalDevice uuid")
     }
 })
+
+// two rules on one parameter, and a rule that does not call the device, written for these features
+const extraRules = () => lib.system(() => {
+    const put = (entity, fields) => ec.entity.makeValue(entity).setAll(fields).createOrUpdate()
+    put("moqui.device.DeviceConfig", {deviceConfigId: "CFG_GPU_TRAIN_160W", configName: "GPU Train 160W", deviceTypeEnumId: "DtGPU"})
+    put("moqui.math.Parameter", {parameterId: "CFG_GPU_TRAIN_160W_PWR", deviceConfigId: "CFG_GPU_TRAIN_160W",
+        parameterDefId: "GpuPowerLimit", parameterAlias: "requested", numericValue: 160})
+    for (const [setId, name] of [["GpuTwoStep", "Two power steps"], ["GpuNoRun", "A rule without the device"]])
+        put("moqui.device.DeviceRuleSet", {deviceRuleSetId: setId, purposeEnumId: "DrspConfiguration", deviceId: "AI_LAB",
+            ruleSetName: name, fromDate: "2026-01-01 00:00:00"})
+    const rule = (id, setId, config, extra) => put("moqui.device.DeviceRule", Object.assign({deviceRuleId: id,
+        deviceRuleSetId: setId, deviceId: "GPU_A", deviceConfigId: config, ruleTypeEnumId: "DrtApplyConfig", ruleName: id,
+        priority: 1, floatingPointTolerance: 1.0, fromDate: "2026-01-01 00:00:00"}, extra || {}))
+    rule("GpuTwoStep_180", "GpuTwoStep", "CFG_GPU_TRAIN_180W")
+    rule("GpuTwoStep_160", "GpuTwoStep", "CFG_GPU_TRAIN_160W", {parentRuleId: "GpuTwoStep_180", priority: 2})
+    rule("GpuNoRun_Root", "GpuNoRun", "CFG_GPU_TRAIN_180W", {runDevice: "N"})
+})
+const numberOf = v => v == null ? null : (v.toNumber ? v.toNumber() : Number(v))
+const parameter = id => lib.system(() =>
+    ec.entity.find("moqui.math.Parameter").condition("parameterId", id).useCache(false).one())
+
+feature("A parameter changed by two rules (220->180->160) is restored to its value before the first and verified against it", {
+    when() {
+        extraRules()
+        const prep = asUser("john.doe", () => call("moqui.device.ComputeServices.run#PreparedMathModel",
+            {deviceId: "GPU_A", deviceRuleSetId: "GpuTwoStep", runDevice: "Y"}))
+        return {prep, req: parameter("GPU_A_PWR_REQ"), obs: parameter("GPU_A_PWR_OBS"), dev: deviceOf("GPU_A")}
+    },
+    then({prep, req, obs, dev}) {
+        prep.error == null
+        prep.out.restoreOutcome.status == "RESTORED"
+        prep.out.restoreOutcome.verifiedCount == 1
+        numberOf(req.numericValue) == 220
+        numberOf(obs.numericValue) == 220
+        dev.statusId == "DbsStandstill"
+    }
+})
+
+feature("A rule with runDevice N does not call the device, and a model is not run without its configuration", {
+    when() {
+        extraRules()
+        const withModel = asUser("john.doe", () => call("moqui.device.ComputeServices.run#PreparedMathModel",
+            {deviceId: "GPU_A", deviceRuleSetId: "GpuNoRun", mathModelId: "prep_candle_linear", runDevice: "Y"}))
+        const alone = asUser("john.doe", () => call("moqui.device.ComputeServices.run#PreparedMathModel",
+            {deviceId: "GPU_A", deviceRuleSetId: "GpuNoRun", runDevice: "Y"}))
+        return {withModel, alone, req: parameter("GPU_A_PWR_REQ"), dev: deviceOf("GPU_A")}
+    },
+    then({withModel, alone, req, dev}) {
+        withModel.error.includes("ADMISSION_FAILED") && withModel.error.includes("GpuNoRun_Root")
+        alone.out.skippedRules.includes("GpuNoRun_Root")
+        alone.out.restoreOutcome.status == "SKIPPED"
+        numberOf(req.numericValue) == 220
+        dev.statusId == "DbsStandstill"
+    }
+})

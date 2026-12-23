@@ -235,8 +235,13 @@ function restoreMutations(appliedMutations, synchronize, defaultTol, runDevice) 
 
     const observed = synchronize(true)
 
+    // a parameter changed by several rules goes back to its value before the first: that one snapshot is checked
+    const firstOf = new Map()
+    for (const mut of appliedMutations)
+        for (const snap of mut.snapshots)
+            if (!firstOf.has(snap.parameterId)) firstOf.set(snap.parameterId, { snap: snap, tol: mut.tol != null ? mut.tol : defaultTol })
     let verifiedCount = 0
-    for (const rs of restoredSnapshots) {
+    for (const rs of firstOf.values()) {
         if (rs.snap.numericValue == null) continue
         const expected = rs.snap.numericValue
         // Match either exact parameterId or sibling observed parameter of same parameterDefId
@@ -342,6 +347,7 @@ function runPreparedMathModel(p) {
     const lease = {deviceId: p.deviceId}
     const synchronize = writeDesired => sampleDevice(lease, writeDesired, lastSeen)
     const appliedMutations = []
+    const skippedRules = []
     let mathOutcome = null
     let mathModelRunId = null
     let restoreOutcome = { status: "SKIPPED", restoredCount: 0 }
@@ -356,9 +362,16 @@ function runPreparedMathModel(p) {
             const tol = rule.floatingPointTolerance != null ? toNum(rule.floatingPointTolerance) : tolDefault
             const isApply = rule.ruleTypeEnumId === "DrtApplyConfig"
             const isAssert = rule.ruleTypeEnumId === "DrtAssertConfig"
+            // the rule's own runDevice N keeps the device out of it, as the call's does: neither can turn the other on
+            if (rule.runDevice === "N") {
+                if (isApply && p.mathModelId)
+                    throw new Error("ADMISSION_FAILED: rule " + rule.deviceRuleId + " does not run the device (runDevice N): its configuration would not be on it")
+                skippedRules.push(rule.deviceRuleId)
+                continue
+            }
 
             if (isApply && p.runDevice === "N") {
-                if (p.mathModelId || p.mathModelDefId) throw new Error("ADMISSION_FAILED: Device writes are disabled")
+                if (p.mathModelId) throw new Error("ADMISSION_FAILED: Device writes are disabled")
                 continue
             }
             if (isApply) {
@@ -459,13 +472,12 @@ function runPreparedMathModel(p) {
         }
 
         // Execute math model forwarding resourceDescriptor (P0.4)
-        if (p.mathModelId || p.mathModelDefId) {
+        if (p.mathModelId) {
             const mathIn = {
                 persist: p.persist === true,
                 resourceDescriptor: resourceDescriptor
             }
             if (p.mathModelId) mathIn.mathModelId = p.mathModelId
-            if (p.mathModelDefId) mathIn.mathModelDefId = p.mathModelDefId
             if (p.inputs) mathIn.inputs = p.inputs
             mathOutcome = ec.service.sync().name("moqui.math.MathServices.run#MathModel").parameters(mathIn).call()
             if (ec.message.hasError()) {
@@ -492,7 +504,8 @@ function runPreparedMathModel(p) {
             mathModelRunId: mathModelRunId,
             mathOutcome: mathOutcome,
             restoreOutcome: restoreOutcome,
-            resourceDescriptor: resourceDescriptor
+            resourceDescriptor: resourceDescriptor,
+            skippedRules: skippedRules
         }
     } catch (e) {
         mainErr = e

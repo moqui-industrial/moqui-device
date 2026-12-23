@@ -89,8 +89,7 @@
             <parameter name="deviceId" required="true"/>
             <parameter name="deviceRuleSetId" required="true"/>
             <parameter name="deviceRuleId"/>
-            <parameter name="mathModelId"/>
-            <parameter name="mathModelDefId"/>
+            <parameter name="mathModelId"><description>The MathModel instance to run, as run#MathModel runs it.</description></parameter>
             <parameter name="inputs" type="Map"/>
             <parameter name="persist" type="Boolean" default="false"/>
             <parameter name="runDevice" default="Y"/>
@@ -100,6 +99,8 @@
             <parameter name="mathOutcome" type="Map"/>
             <parameter name="restoreOutcome" type="Map"/>
             <parameter name="resourceDescriptor" type="Map"/>
+            <parameter name="skippedRules" type="List"><description>The rules with runDevice N, which did not call the
+                device.</description></parameter>
         </out-parameters>
         <actions>
             <set field="compute" from="ec.resource.script('component://moqui-device/service/moqui/device/Compute.js')"/>
@@ -108,6 +109,7 @@
             <set field="mathOutcome" from="answer.mathOutcome"/>
             <set field="restoreOutcome" from="answer.restoreOutcome"/>
             <set field="resourceDescriptor" from="answer.resourceDescriptor"/>
+            <set field="skippedRules" from="answer.skippedRules"/>
         </actions>
     </service>
 </services>
