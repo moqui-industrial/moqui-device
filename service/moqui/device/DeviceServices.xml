@@ -116,6 +116,9 @@ along with this software (see the LICENSE.md file). If not, see
         <in-parameters>
             <parameter name="requestName" required="true"/>
             <parameter name="payload" type="Map"><description>The message of an MQTT write without items.</description></parameter>
+            <parameter name="claimGeneration" type="Long"><description>The generation of the claim (Device.claimGeneration)
+                a request of a preparation is made under; the driver refuses it once another claim or a
+                reconciliation has passed it.</description></parameter>
         </in-parameters>
         <out-parameters>
             <parameter name="status"/>
@@ -184,7 +187,8 @@ along with this software (see the LICENSE.md file). If not, see
             <!-- Call the configured service. -->
             <service-call name="${request.runServiceName}" in-map="{device:device, request:request,
                 connection:connection,
-                bulkRequestItemList:bulkRequestItemList, requestItemList:requestItemList, payload:payload}"
+                bulkRequestItemList:bulkRequestItemList, requestItemList:requestItemList, payload:payload,
+                claimGeneration:claimGeneration}"
                 out-map="context" disable-authz="true" transaction="ignore"/>
             <!-- An explicit unsubscribe stops the restart of the subscription or polling; a started one resumes it. -->
             <if condition="['DrtSubscribe', 'DrtEvent', 'DrtStateChange', 'DrtCyclic', 'DrtUnsubscribe'].includes(request.requestTypeEnumId)
@@ -204,6 +208,7 @@ along with this software (see the LICENSE.md file). If not, see
             <parameter name="connection" type="EntityValue"/>
             <parameter name="requestItemList" type="List"/>
             <parameter name="bulkRequestItemList" type="List"/>
+            <parameter name="claimGeneration" type="Long"/>
         </in-parameters>
     </service>
 

@@ -81,6 +81,14 @@ along with this software (see the LICENSE.md file). If not, see
                 It identifies the current phase/step within the active DeviceRuleSet. The corresponding rule determines
                 which DeviceConfig is applied, checked, asserted, suggested or validated for the rule target.
             </description></field>
+        <field name="claimGeneration" type="number-integer">
+            <description>
+                Fencing token of the use of this device: it grows by one at each claim and at each reconciliation, under
+                the lock of this row. The holder of a claim passes its generation with each write, restore, deferred
+                request and release, and a request with an older generation is refused: a holder that stopped, was
+                reconciled and woke up after another took the device changes nothing. It serves any device a run holds
+                for itself: an accelerator, a robot, a machine tool, a PLC.
+            </description></field>
 
         <!-- At most only one of coordinate system or transformation must be defined for a child device (if the parentDeviceId field is not empty). -->
         <field name="coordinateSystemId" type="id">

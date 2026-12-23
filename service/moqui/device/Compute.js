@@ -192,26 +192,21 @@ function sampleDevice(lease, writeDesired, lastSeen) {
     return values
 }
 
-function restoreMutations(appliedMutations, synchronize, defaultTol, runDevice) {
+function restoreMutations(appliedMutations, synchronize, defaultTol, runDevice, claimGeneration) {
     if (appliedMutations.length === 0) {
         return { status: "SKIPPED", restoredCount: 0 }
     }
     const restoredSnapshots = []
     for (let i = appliedMutations.length - 1; i >= 0; i--) {
         const mut = appliedMutations[i]
-        for (const snap of mut.snapshots) {
-            ec.service.sync().name("update#moqui.math.Parameter").parameters({
-                parameterId: snap.parameterId,
-                numericValue: snap.numericValue,
-                symbolicValue: snap.symbolicValue,
-                textValue: snap.textValue,
-                parameterEnumId: snap.parameterEnumId
-            }).requireNewTransaction(true).disableAuthz().call()
-            if (ec.message.hasError()) {
-                throw new Error("RESTORE_TWIN_FAILED: " + ec.message.getErrorsString())
-            }
-            restoredSnapshots.push({ snap: snap, tol: mut.tol != null ? mut.tol : defaultTol })
+        // under the claim of the preparation: after a reconciliation the twin is no longer this preparation's
+        ec.service.sync().name("moqui.device.ComputeServices.restore#ClaimedParameters").parameters({
+            deviceId: mut.deviceId, claimGeneration, snapshots: mut.snapshots
+        }).disableAuthz().call()
+        if (ec.message.hasError()) {
+            throw new Error("RESTORE_TWIN_FAILED: " + ec.message.getErrorsString())
         }
+        for (const snap of mut.snapshots) restoredSnapshots.push({ snap: snap, tol: mut.tol != null ? mut.tol : defaultTol })
     }
 
     if (runDevice === "N") {
@@ -338,13 +333,18 @@ function runPreparedMathModel(p) {
     if (ec.message.hasError() || !claim) {
         throw new Error("CLAIM_FAILED: " + ec.message.getErrorsString())
     }
-    const release = restoreFailed => ec.service.sync().name("moqui.device.ComputeServices.release#ComputeDevice").parameters({
-        deviceId: p.deviceId, previousStatusId: claim.previousStatusId, previousRuleSetId: claim.previousRuleSetId,
-        previousRuleId: claim.previousRuleId, restoreFailed
-    }).call()
+    // the generation of this claim goes with every write, restore, deferred request and the release
+    const claimGeneration = claim.claimGeneration
+    const release = restoreFailed => {
+        ec.service.sync().name("moqui.device.ComputeServices.release#ComputeDevice").parameters({
+            deviceId: p.deviceId, previousStatusId: claim.previousStatusId, previousRuleSetId: claim.previousRuleSetId,
+            previousRuleId: claim.previousRuleId, claimGeneration, restoreFailed
+        }).call()
+        if (ec.message.hasError()) throw new Error("RELEASE_FAILED: " + ec.message.getErrorsString())
+    }
 
     const lastSeen = {}
-    const lease = {deviceId: p.deviceId}
+    const lease = {deviceId: p.deviceId, claimGeneration}
     const synchronize = writeDesired => sampleDevice(lease, writeDesired, lastSeen)
     const appliedMutations = []
     const skippedRules = []
@@ -398,12 +398,10 @@ function runPreparedMathModel(p) {
                     tol: tol
                 })
 
-                ec.service.sync().name("moqui.device.DeviceServices.apply#DeviceConfig").parameters({
+                ec.service.sync().name("moqui.device.ComputeServices.apply#ClaimedDeviceConfig").parameters({
                     deviceConfigId: rule.deviceConfigId,
                     deviceId: p.deviceId,
-                    validateDeviceType: true,
-                    copyDeviceFields: false,
-                    dryRun: false
+                    claimGeneration
                 }).call()
                 if (ec.message.hasError()) {
                     throw new Error("APPLY_CONFIG_FAILED: " + ec.message.getErrorsString())
@@ -464,10 +462,13 @@ function runPreparedMathModel(p) {
             if (dp.parameterDefId === "GpuDeviceOrdinal" && dp.numericValue != null) ordinalVal = toNum(dp.numericValue)
         }
 
+        // the uuid of the PhysicalDevice the driver configured: Candle opens the CUDA GPU of that uuid, not an ordinal
+        const physical = ec.entity.find("moqui.device.PhysicalDevice").condition("deviceId", p.deviceId).useCache(false).one()
         const resourceDescriptor = {
             backend: backendVal,
             deviceId: p.deviceId,
             ordinal: ordinalVal,
+            uuid: physical && physical.uuid ? String(physical.uuid).trim() : null,
             dtype: dtypeVal
         }
 
@@ -490,7 +491,7 @@ function runPreparedMathModel(p) {
 
         if (appliedMutations.length > 0) {
             try {
-                restoreOutcome = restoreMutations(appliedMutations, synchronize, tolDefault, p.runDevice)
+                restoreOutcome = restoreMutations(appliedMutations, synchronize, tolDefault, p.runDevice, claimGeneration)
             } catch (re) {
                 restoreFailed = true
                 restoreErr = String(re)
@@ -514,14 +515,15 @@ function runPreparedMathModel(p) {
         try {
             if (appliedMutations.length > 0) {
                 try {
-                    restoreOutcome = restoreMutations(appliedMutations, synchronize, tolDefault, p.runDevice)
+                    restoreOutcome = restoreMutations(appliedMutations, synchronize, tolDefault, p.runDevice, claimGeneration)
                 } catch (re) {
                     restoreFailed = true
                     restoreErr = String(re)
                     restoreOutcome = { status: "RESTORE_FAILED", error: restoreErr }
                 }
             }
-            release(restoreFailed)
+            // the first error is the one reported: a release refused here (a later claim passed this one) is logged
+            try { release(restoreFailed) } catch (le) { ec.logger.error(String(le)) }
             ec.logger.error("Preparation of device " + p.deviceId + " failed" +
                 (restoreFailed ? ", device left in DbsErrorStop: " + restoreErr : "") + ": " + String(e))
         } finally {

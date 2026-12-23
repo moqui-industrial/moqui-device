@@ -23,6 +23,7 @@
             <parameter name="deviceRuleId"/>
         </in-parameters>
         <out-parameters>
+            <parameter name="claimGeneration" type="Long"/>
             <parameter name="previousStatusId"/>
             <parameter name="previousRuleSetId"/>
             <parameter name="previousRuleId"/>
@@ -37,9 +38,57 @@
             <parameter name="previousStatusId"/>
             <parameter name="previousRuleSetId"/>
             <parameter name="previousRuleId"/>
+            <parameter name="claimGeneration" type="Long" required="true"/>
             <parameter name="restoreFailed" type="Boolean" default="false"/>
         </in-parameters>
         <out-parameters><parameter name="released" type="Boolean"/></out-parameters>
+    </service>
+
+    <service verb="check" noun="ComputeClaim" type="rust" location="moqui_device::compute::check_claim">
+        <description>The claim of generation claimGeneration still holds the device, read under the lock of its row
+            until the transaction ends: a write in the same transaction is made under that claim or not at all
+            (DEVICE_CLAIM_STALE, DEVICE_NOT_CLAIMED).</description>
+        <in-parameters>
+            <parameter name="deviceId" required="true"/>
+            <parameter name="claimGeneration" type="Long" required="true"/>
+        </in-parameters>
+    </service>
+
+    <service verb="apply" noun="ClaimedDeviceConfig" transaction="force-new">
+        <description>apply#DeviceConfig on the twin of a device, in one transaction with the check of its claim.</description>
+        <in-parameters>
+            <parameter name="deviceId" required="true"/>
+            <parameter name="claimGeneration" type="Long" required="true"/>
+            <parameter name="deviceConfigId" required="true"/>
+        </in-parameters>
+        <actions>
+            <service-call name="moqui.device.ComputeServices.check#ComputeClaim" in-map="{deviceId, claimGeneration}"/>
+            <service-call name="moqui.device.DeviceServices.apply#DeviceConfig" in-map="{deviceConfigId, deviceId,
+                validateDeviceType: true, copyDeviceFields: false, dryRun: false}"/>
+        </actions>
+    </service>
+
+    <service verb="restore" noun="ClaimedParameters" transaction="force-new">
+        <description>Put back the twin parameters of a device as they were before a preparation changed them, in one
+            transaction with the check of its claim.</description>
+        <in-parameters>
+            <parameter name="deviceId" required="true"/>
+            <parameter name="claimGeneration" type="Long" required="true"/>
+            <parameter name="snapshots" type="List" required="true"/>
+        </in-parameters>
+        <actions>
+            <service-call name="moqui.device.ComputeServices.check#ComputeClaim" in-map="{deviceId, claimGeneration}"/>
+            <script>
+                for (const snap of snapshots) {
+                    const row = ec.entity.find("moqui.math.Parameter").condition("parameterId", snap.parameterId)
+                        .useCache(false).one()
+                    if (!row || row.deviceId !== deviceId) throw new Error("Parameter " + snap.parameterId + " is not of device " + deviceId)
+                    ec.service.sync().name("update#moqui.math.Parameter").parameters({parameterId: snap.parameterId,
+                        numericValue: snap.numericValue, symbolicValue: snap.symbolicValue, textValue: snap.textValue,
+                        parameterEnumId: snap.parameterEnumId}).disableAuthz().call()
+                }
+            </script>
+        </actions>
     </service>
 
     <service verb="reconcile" noun="ComputeDevice" transaction="force-new">
@@ -57,8 +106,10 @@
                 .useCache(false).forUpdate(true).one()
             reconciled = !!device &amp;&amp; (device.statusId === "DbsErrorStop" || device.statusId === "DbsRun")
             if (!reconciled) throw new Error("Device " + deviceId + " is not to reconcile: it is neither in error stop nor running")
+            // the next generation: the claim that held the device can no longer write, restore or release it
             ec.service.sync().name("update#moqui.device.Device").parameters({deviceId, statusId: "DbsStandstill",
-                deviceRuleSetId: null, deviceRuleId: null}).disableAuthz().call()
+                deviceRuleSetId: null, deviceRuleId: null,
+                claimGeneration: Number(device.claimGeneration ?? 0) + 1}).disableAuthz().call()
             ec.logger.warn("Device " + deviceId + " reconciled by " + ec.user.username + " from " + device.statusId + ": " + note)
         </script></actions>
     </service>
@@ -69,6 +120,7 @@
         <in-parameters>
             <parameter name="deviceId" required="true"/>
             <parameter name="writeDesired" type="Boolean" required="true"/>
+            <parameter name="claimGeneration" type="Long" required="true"/>
         </in-parameters>
         <out-parameters><parameter name="samples" type="List"/></out-parameters>
         <actions><script>
@@ -76,6 +128,8 @@
             const device = ec.entity.find("moqui.device.Device").condition("deviceId", deviceId)
                 .useCache(false).forUpdate(true).one()
             if (!device || device.statusId !== "DbsRun") throw new Error("Device " + deviceId + " is not held by a preparation")
+            if (Number(device.claimGeneration ?? 0) !== Number(claimGeneration))
+                throw new Error("DEVICE_CLAIM_STALE: Device " + deviceId + " is at claim " + device.claimGeneration + ", not " + claimGeneration)
         </script></actions>
     </service>
 

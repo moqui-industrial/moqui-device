@@ -104,7 +104,7 @@ feature("Only one of two concurrent transactions claims a device, the other find
                     const out = ec.service.sync().name("moqui.device.ComputeServices.claim#ComputeDevice")
                         .parameters({deviceId: "GPU_A", deviceRuleSetId: "GpuTrainPrep"}).call()
                     const error = ec.message.hasError() ? ec.message.getErrorsString() : null
-                    return error ? {error} : {previousStatusId: out.previousStatusId}
+                    return error ? {error} : {previousStatusId: out.previousStatusId, claimGeneration: out.claimGeneration}
                 } catch (e) {
                     return {error: String(e) + ec.message.getErrorsString()}
                 } finally {
@@ -116,7 +116,7 @@ feature("Only one of two concurrent transactions claims a device, the other find
         const running = deviceOf("GPU_A")
         for (const winner of winners) {
             asUser("john.doe", () => call("moqui.device.ComputeServices.release#ComputeDevice",
-                {deviceId: "GPU_A", previousStatusId: winner.previousStatusId}))
+                {deviceId: "GPU_A", previousStatusId: winner.previousStatusId, claimGeneration: winner.claimGeneration}))
         }
         return {winners, busy: outcomes.filter(o => String(o.error).includes("DEVICE_BUSY")), running, after: deviceOf("GPU_A")}
     },
@@ -238,16 +238,17 @@ feature("A device whose restore failed stays in error stop until an operator rec
             {deviceId: "GPU_B", deviceRuleSetId: "GpuTrainPrepB"}))
         const first = claim()
         const failed = asUser("john.doe", () => call("moqui.device.ComputeServices.release#ComputeDevice",
-            {deviceId: "GPU_B", previousStatusId: first.out.previousStatusId, restoreFailed: true}))
+            {deviceId: "GPU_B", previousStatusId: first.out.previousStatusId, claimGeneration: first.out.claimGeneration,
+             restoreFailed: true}))
         const stopped = deviceOf("GPU_B")
         const refused = claim()
         const notHeld = asUser("john.doe", () => call("moqui.device.ComputeServices.synchronize#ReservedDevice",
-            {deviceId: "GPU_B", writeDesired: false}))
+            {deviceId: "GPU_B", writeDesired: false, claimGeneration: first.out.claimGeneration}))
         const reconciled = asUser("john.doe", () => call("moqui.device.ComputeServices.reconcile#ComputeDevice",
             {deviceId: "GPU_B", note: "power limit read back at 250 W"}))
         const again = claim()
         asUser("john.doe", () => call("moqui.device.ComputeServices.release#ComputeDevice",
-            {deviceId: "GPU_B", previousStatusId: again.out?.previousStatusId}))
+            {deviceId: "GPU_B", previousStatusId: again.out?.previousStatusId, claimGeneration: again.out?.claimGeneration}))
         const notStopped = asUser("john.doe", () => call("moqui.device.ComputeServices.reconcile#ComputeDevice",
             {deviceId: "GPU_B", note: "nothing to do"}))
         return {first, failed, stopped, refused, notHeld, reconciled, again, notStopped, after: deviceOf("GPU_B")}
@@ -276,6 +277,55 @@ feature("An NVIDIA request reads through nvidia-smi and never falls back to the 
         // GPU_A's uuid names no GPU of this machine: nvidia-smi is missing, or finds no such GPU
         gpu.error.includes("nvidia-smi")
         noUuid.error.includes("has no PhysicalDevice uuid")
+    }
+})
+
+feature("A late release, write or restore of a claim that a reconciliation passed changes nothing (fencing token)", {
+    when() {
+        const claim = () => asUser("john.doe", () => call("moqui.device.ComputeServices.claim#ComputeDevice",
+            {deviceId: "GPU_B", deviceRuleSetId: "GpuTrainPrepB"}))
+        const a = claim()
+        // A stops; an operator reconciles the device; B claims it
+        asUser("john.doe", () => call("moqui.device.ComputeServices.reconcile#ComputeDevice",
+            {deviceId: "GPU_B", note: "preparation A does not answer"}))
+        const b = claim()
+        const held = deviceOf("GPU_B")
+        // A wakes up: its release, twin restore, synchronization and device write are all refused
+        const lateRelease = asUser("john.doe", () => call("moqui.device.ComputeServices.release#ComputeDevice",
+            {deviceId: "GPU_B", previousStatusId: a.out.previousStatusId, claimGeneration: a.out.claimGeneration}))
+        const lateRestore = asUser("john.doe", () => call("moqui.device.ComputeServices.restore#ClaimedParameters",
+            {deviceId: "GPU_B", claimGeneration: a.out.claimGeneration,
+             snapshots: [{parameterId: "GPU_B_PWR_REQ", numericValue: 999}]}))
+        const lateSync = asUser("john.doe", () => call("moqui.device.ComputeServices.synchronize#ReservedDevice",
+            {deviceId: "GPU_B", writeDesired: true, claimGeneration: a.out.claimGeneration}))
+        const lateWrite = asUser("john.doe", () => call("moqui.device.ComputeServices.run#ComputeRequest",
+            {device: {deviceId: "GPU_B"}, request: {requestName: "AccSetLimitB", requestTypeEnumId: "DrtWrite"},
+             requestItemList: [{parameterId: "GPU_B_PWR_REQ", query: "gpu:power_limit:requested"}],
+             claimGeneration: a.out.claimGeneration}))
+        const noGeneration = asUser("john.doe", () => call("moqui.device.ComputeServices.run#ComputeRequest",
+            {device: {deviceId: "GPU_B"}, request: {requestName: "AccSetLimitB", requestTypeEnumId: "DrtWrite"},
+             requestItemList: [{parameterId: "GPU_B_PWR_REQ", query: "gpu:power_limit:requested"}]}))
+        const stillHeld = deviceOf("GPU_B")
+        const req = lib.system(() => ec.entity.find("moqui.math.Parameter").condition("parameterId", "GPU_B_PWR_REQ")
+            .useCache(false).one())
+        const released = asUser("john.doe", () => call("moqui.device.ComputeServices.release#ComputeDevice",
+            {deviceId: "GPU_B", previousStatusId: b.out.previousStatusId, claimGeneration: b.out.claimGeneration}))
+        return {a, b, held, lateRelease, lateRestore, lateSync, lateWrite, noGeneration, stillHeld, req, released,
+            after: deviceOf("GPU_B")}
+    },
+    then({a, b, held, lateRelease, lateRestore, lateSync, lateWrite, noGeneration, stillHeld, req, released, after}) {
+        // a claim and a reconciliation each take the next generation
+        Number(b.out.claimGeneration) == Number(a.out.claimGeneration) + 2
+        Number(held.claimGeneration) == Number(b.out.claimGeneration)
+        lateRelease.error.includes("DEVICE_CLAIM_STALE")
+        lateRestore.error.includes("DEVICE_CLAIM_STALE")
+        lateSync.error.includes("DEVICE_CLAIM_STALE")
+        lateWrite.error.includes("DEVICE_CLAIM_STALE")
+        noGeneration.error.includes("needs the claimGeneration")
+        stillHeld.statusId == "DbsRun"
+        Number(req.numericValue) != 999
+        released.out.released == true
+        after.statusId == "DbsStandstill"
     }
 })
 

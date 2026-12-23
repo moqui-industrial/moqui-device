@@ -8,7 +8,7 @@
 //! `runServiceName` of its `DeviceRequest`s.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use moqui_core::context::ExecutionContext;
 use moqui_core::native::{Parameters, ServiceInfo};
@@ -55,6 +55,26 @@ impl Default for SimGpuState {
 }
 
 static SIM_STATE: LazyLock<Mutex<HashMap<String, SimGpuState>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// One lock per device: the requests to a device run one at a time in this process, so a command already sent ends
+/// before the next one is checked against the claim of the device.
+static DRIVER_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn driver_lock(device_id: &str) -> Arc<Mutex<()>> {
+    let mut locks = DRIVER_LOCKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks.entry(device_id.to_string()).or_default().clone()
+}
+
+fn integer_of(v: Option<&Value>) -> Option<i64> {
+    match v? {
+        Value::I64(n) => Some(*n),
+        Value::I32(n) => Some(i64::from(*n)),
+        Value::Decimal(d) => d.to_string().parse().ok(),
+        Value::F64(n) if n.fract() == 0.0 && n.is_finite() => Some(*n as i64),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
 
 pub fn with_sim_state<R>(device_id: &str, f: impl FnOnce(&mut SimGpuState) -> R) -> R {
     let mut guard = SIM_STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -368,6 +388,19 @@ fn run_with(ec: &ExecutionContext, params: &Parameters, acc: &mut dyn Accelerato
         .get("requestItemList")
         .and_then(value_items)
         .unwrap_or_default();
+    // requests to one device wait for each other; a request of a preparation is checked against its claim right
+    // before it goes to the device, and a write always belongs to one
+    let lock = driver_lock(&device_id);
+    let _serial = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let generation = integer_of(params.get("claimGeneration"));
+    if request_type == "DrtWrite" && generation.is_none() {
+        return Err(Error::new(format!(
+            "DEVICE_NOT_CLAIMED: A write to {device_id} needs the claimGeneration of the preparation that holds it"
+        )));
+    }
+    if let Some(g) = generation {
+        check_generation(ec, &device_id, g, false)?;
+    }
 
     let mut samples: Vec<Value> = Vec::new();
     let mut item_results: Vec<Value> = Vec::new();
@@ -412,23 +445,11 @@ fn run_with(ec: &ExecutionContext, params: &Parameters, acc: &mut dyn Accelerato
             }
         }
         "DrtWrite" => {
-            // a write goes only to a device that a preparation holds (claim#ComputeDevice)
+            // a write goes only to a device that a preparation holds (claim#ComputeDevice): checked above
             let ef = ec
                 .factory()
                 .entity()
                 .ok_or_else(|| Error::new("Entity Engine is not installed"))?;
-            let status = ef
-                .find("moqui.device.Device")?
-                .eq("deviceId", Value::string(&device_id))
-                .use_cache(false)
-                .one()?
-                .and_then(|r| r.get("statusId").and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_default();
-            if status != "DbsRun" {
-                return Err(Error::new(format!(
-                    "DEVICE_NOT_CLAIMED: Device {device_id} is not held by a preparation (status {status})"
-                )));
-            }
             for item in &items {
                 let param_id = val_field_string(item, "parameterId").unwrap_or_default();
                 let query = val_field_string(item, "query").unwrap_or_default();
@@ -547,6 +568,46 @@ fn text_of(row: &moqui_core::entity::EntityValue, field: &str) -> Option<String>
     row.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
+/// The device is held by the claim of generation `generation`: it runs and no later claim or reconciliation has
+/// passed it. `lock` reads the row with a lock until the transaction ends.
+fn check_generation(ec: &ExecutionContext, device_id: &str, generation: i64, lock: bool) -> Result<(), Error> {
+    let row = if lock {
+        locked_device(ec, device_id)?
+    } else {
+        ec.factory()
+            .entity()
+            .ok_or_else(|| Error::new("Entity Engine is not installed"))?
+            .find("moqui.device.Device")?
+            .eq("deviceId", Value::string(device_id))
+            .use_cache(false)
+            .one()?
+            .ok_or_else(|| Error::new(format!("Unknown device {device_id}")))?
+    };
+    let status = text_of(&row, "statusId").unwrap_or_default();
+    let current = integer_of(row.get("claimGeneration")).unwrap_or(0);
+    if current != generation {
+        return Err(Error::new(format!(
+            "DEVICE_CLAIM_STALE: Device {device_id} is at claim {current}, not {generation}: a later claim or a reconciliation passed this one"
+        )));
+    }
+    if status != "DbsRun" {
+        return Err(Error::new(format!(
+            "DEVICE_NOT_CLAIMED: Device {device_id} is not held by a preparation (status {status})"
+        )));
+    }
+    Ok(())
+}
+
+/// `moqui.device.ComputeServices.check#ComputeClaim`: the claim still holds the device, read under the lock of its
+/// row, so a write in the same transaction is made under that claim or not at all.
+pub fn check_claim(ec: &ExecutionContext, _service: &ServiceInfo<'_>, params: &Parameters) -> Result<Parameters, Error> {
+    let device_id = nested_str(params, "device", "deviceId");
+    let generation = integer_of(params.get("claimGeneration"))
+        .ok_or_else(|| Error::new("claimGeneration is required"))?;
+    check_generation(ec, &device_id, generation, true)?;
+    Ok(Parameters::new())
+}
+
 fn update_device(fields: Vec<(&str, Value)>) -> Result<(), Error> {
     let mut upd = Parameters::new();
     for (k, v) in fields {
@@ -592,13 +653,17 @@ pub fn claim_device(
         }
         _ => {}
     }
+    // the fencing token: each claim takes the next generation, and only it may then write, restore or release
+    let generation = integer_of(row.get("claimGeneration")).unwrap_or(0) + 1;
     let mut out = Parameters::new();
+    out.insert("claimGeneration".into(), Value::I64(generation));
     out.insert("previousStatusId".into(), text_of(&row, "statusId").map_or(Value::Null, Value::string));
     out.insert("previousRuleSetId".into(), text_of(&row, "deviceRuleSetId").map_or(Value::Null, Value::string));
     out.insert("previousRuleId".into(), text_of(&row, "deviceRuleId").map_or(Value::Null, Value::string));
     update_device(vec![
         ("deviceId", Value::string(&device_id)),
         ("statusId", Value::string("DbsRun")),
+        ("claimGeneration", Value::I64(generation)),
         ("deviceRuleSetId", params.get("deviceRuleSetId").cloned().unwrap_or(Value::Null)),
         ("deviceRuleId", params.get("deviceRuleId").cloned().unwrap_or(Value::Null)),
     ])?;
@@ -606,7 +671,8 @@ pub fn claim_device(
 }
 
 /// `moqui.device.ComputeServices.release#ComputeDevice`: a running device goes back to its status and rule set before
-/// the claim, or to `DbsErrorStop` when its configuration was not restored.
+/// the claim, or to `DbsErrorStop` when its configuration was not restored; a release with another claim's generation
+/// is refused (`DEVICE_CLAIM_STALE`).
 pub fn release_device(
     ec: &ExecutionContext,
     _service: &ServiceInfo<'_>,
@@ -617,12 +683,11 @@ pub fn release_device(
     }
     let device_id = nested_str(params, "device", "deviceId");
     let restore_failed = matches!(params.get("restoreFailed"), Some(Value::Bool(true)));
-    let row = locked_device(ec, &device_id)?;
+    let generation = integer_of(params.get("claimGeneration"))
+        .ok_or_else(|| Error::new("claimGeneration is required"))?;
+    // only the claim that holds the device releases it: a late release after a reconciliation changes nothing
+    check_generation(ec, &device_id, generation, true)?;
     let mut out = Parameters::new();
-    if text_of(&row, "statusId").as_deref() != Some("DbsRun") {
-        out.insert("released".into(), Value::Bool(false));
-        return Ok(out);
-    }
     let back = |k: &str| params.get(k).cloned().unwrap_or(Value::Null);
     let status = if restore_failed {
         Value::string("DbsErrorStop")
