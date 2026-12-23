@@ -1,5 +1,5 @@
 /*
- * Compute device preparation & reservation coordinator (F7/F8, P0.1–P0.4).
+ * Compute device preparation coordinator (F7/F8, P0.1–P0.4).
  * Zero demo-specific device/request/parameter IDs or hardcoded defaults:
  * general defaults come from MoquiConf.xml; device configs and requests come from entities.
  */
@@ -267,17 +267,6 @@ function restoreMutations(appliedMutations, synchronize, defaultTol, runDevice) 
     }
 }
 
-// The audit of a preparation, in its own transaction so that it stays after a failure.
-function recordPreparation(row) {
-    ec.service.sync().name("create#moqui.device.DevicePreparationRun").parameters(row)
-        .requireNewTransaction(true).disableAuthz().call()
-    if (ec.message.hasError()) {
-        const error = ec.message.getErrorsString()
-        ec.message.clearErrors()
-        ec.logger.error("DevicePreparationRun " + row.preparationId + " not recorded: " + error)
-    }
-}
-
 function runPreparedMathModel(p) {
     if (!ec.user.hasPermission("DEVICE_OPERATE")) {
         throw new Error("DEVICE_AUTHZ: Missing DEVICE_OPERATE permission")
@@ -286,7 +275,6 @@ function runPreparedMathModel(p) {
         throw new Error("MATH_AUTHZ: Missing MATH_MODEL_RUN permission")
     }
 
-    const ttlDefault = Number(confVal("reservation-ttl-seconds", "default reservation TTL"))
     const tolDefault = Number(confVal("default-compute-tolerance", "default floatingPointTolerance"))
     const backendDefault = confVal("default-compute-backend", "default compute backend")
     const dtypeDefault = confVal("default-compute-dtype", "default compute dtype")
@@ -308,7 +296,7 @@ function runPreparedMathModel(p) {
 
     const rules = collectRuleTree(p.deviceRuleSetId, p.deviceRuleId || null, p.deviceId, tMs)
 
-    // Dry-run config validation before reservation or hardware I/O
+    // Dry-run config validation before the claim or hardware I/O
     for (const rule of rules) {
         if (!rule.deviceConfigId) continue
         const cfg = ec.entity.find("moqui.device.DeviceConfig").condition("deviceConfigId", rule.deviceConfigId).useCache(false).one()
@@ -338,25 +326,20 @@ function runPreparedMathModel(p) {
         }
     }
 
-    const prepId = "PREP_" + ec.entity.sequencedIdPrimary("moqui.device.DevicePreparationRun", null, null)
-    const ownerToken = prepId
-    const audit = {
-        preparationId: prepId, deviceId: p.deviceId, deviceRuleSetId: p.deviceRuleSetId, deviceRuleId: p.deviceRuleId || null,
-        mathModelId: p.mathModelId || null, ownerToken, createdDate: ec.user.nowTimestamp
-    }
-
-    // Acquire persistent reservation atomically
-    const res = ec.service.sync().name("moqui.device.ComputeServices.acquire#DeviceReservation").parameters({
-        deviceId: p.deviceId,
-        ownerToken: ownerToken,
-        ttlSeconds: p.ttlSeconds ?? ttlDefault
+    // the device goes to DbsRun under the lock of its row: a second preparation finds it busy
+    const claim = ec.service.sync().name("moqui.device.ComputeServices.claim#ComputeDevice").parameters({
+        deviceId: p.deviceId, deviceRuleSetId: p.deviceRuleSetId, deviceRuleId: p.deviceRuleId || null
     }).call()
-    if (ec.message.hasError() || !res || res.reservationVersion == null) {
-        throw new Error("RESERVATION_FAILED: " + (ec.message.hasError() ? ec.message.getErrorsString() : "missing reservationVersion"))
+    if (ec.message.hasError() || !claim) {
+        throw new Error("CLAIM_FAILED: " + ec.message.getErrorsString())
     }
+    const release = restoreFailed => ec.service.sync().name("moqui.device.ComputeServices.release#ComputeDevice").parameters({
+        deviceId: p.deviceId, previousStatusId: claim.previousStatusId, previousRuleSetId: claim.previousRuleSetId,
+        previousRuleId: claim.previousRuleId, restoreFailed
+    }).call()
 
     const lastSeen = {}
-    const lease = {deviceId: p.deviceId, ownerToken, reservationVersion: res.reservationVersion}
+    const lease = {deviceId: p.deviceId}
     const synchronize = writeDesired => sampleDevice(lease, writeDesired, lastSeen)
     const appliedMutations = []
     let mathOutcome = null
@@ -472,9 +455,7 @@ function runPreparedMathModel(p) {
             backend: backendVal,
             deviceId: p.deviceId,
             ordinal: ordinalVal,
-            dtype: dtypeVal,
-            reservationToken: ownerToken,
-            reservationVersion: res.reservationVersion
+            dtype: dtypeVal
         }
 
         // Execute math model forwarding resourceDescriptor (P0.4)
@@ -505,21 +486,9 @@ function runPreparedMathModel(p) {
             }
         }
 
-        ec.service.sync().name("moqui.device.ComputeServices.release#DeviceReservation").parameters({
-            deviceId: p.deviceId,
-            ownerToken: ownerToken,
-            reservationVersion: res.reservationVersion,
-            restoreFailed: restoreFailed,
-            lastError: restoreErr
-        }).call()
-
-        recordPreparation(Object.assign(audit, {
-            reservationVersion: res.reservationVersion, mathModelRunId,
-            mathStatus: mathOutcome && mathOutcome.status != null ? String(mathOutcome.status) : null,
-            restoreStatus: restoreOutcome.status, completedDate: ec.user.nowTimestamp, errorMessage: restoreErr && restoreErr.slice(0, 255)
-        }))
+        release(restoreFailed)
+        if (restoreFailed) ec.logger.error("Device " + p.deviceId + " left in DbsErrorStop: " + restoreErr)
         return {
-            preparationId: prepId,
             mathModelRunId: mathModelRunId,
             mathOutcome: mathOutcome,
             restoreOutcome: restoreOutcome,
@@ -539,18 +508,9 @@ function runPreparedMathModel(p) {
                     restoreOutcome = { status: "RESTORE_FAILED", error: restoreErr }
                 }
             }
-            ec.service.sync().name("moqui.device.ComputeServices.release#DeviceReservation").parameters({
-                deviceId: p.deviceId,
-                ownerToken: ownerToken,
-                reservationVersion: res.reservationVersion,
-                restoreFailed: restoreFailed,
-                lastError: restoreErr || String(e)
-            }).call()
-            recordPreparation(Object.assign(audit, {
-                reservationVersion: res.reservationVersion, mathModelRunId, mathStatus: "FAILED",
-                restoreStatus: restoreOutcome.status, completedDate: ec.user.nowTimestamp,
-                errorMessage: String(e).slice(0, 255)
-            }))
+            release(restoreFailed)
+            ec.logger.error("Preparation of device " + p.deviceId + " failed" +
+                (restoreFailed ? ", device left in DbsErrorStop: " + restoreErr : "") + ": " + String(e))
         } finally {
             ec.message.clearErrors()
             ec.message.popErrors()

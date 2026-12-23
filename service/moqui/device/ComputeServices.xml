@@ -7,40 +7,38 @@
         <implements service="moqui.device.DeviceServices.run#DeviceRequestInternal"/>
     </service>
 
-    <service verb="acquire" noun="DeviceReservation" type="rust" location="moqui_device::compute::acquire_reservation" transaction="force-new">
-        <description>Atomically acquire or fail a persistent DeviceReservation with row lock and version check (P0.3).</description>
+    <service verb="claim" noun="ComputeDevice" type="rust" location="moqui_device::compute::claim_device" transaction="force-new">
+        <description>Puts a device at standstill into DbsRun with the rule set of a preparation, under the lock of its row:
+            a running device is DEVICE_BUSY, one in DbsErrorStop waits for reconcile#ComputeDevice.</description>
         <in-parameters>
             <parameter name="deviceId" required="true"/>
-            <parameter name="ownerToken" required="true"/>
-            <parameter name="ttlSeconds" type="Integer"/>
-            <parameter name="previousPowerLimit" type="BigDecimal"/>
+            <parameter name="deviceRuleSetId"/>
+            <parameter name="deviceRuleId"/>
         </in-parameters>
         <out-parameters>
-            <parameter name="reservationVersion" type="Long"/>
-            <parameter name="acquiredDate" type="Timestamp"/>
-            <parameter name="expiresDate" type="Timestamp"/>
+            <parameter name="previousStatusId"/>
+            <parameter name="previousRuleSetId"/>
+            <parameter name="previousRuleId"/>
         </out-parameters>
     </service>
 
-    <service verb="release" noun="DeviceReservation" type="rust" location="moqui_device::compute::release_reservation" transaction="force-new">
-        <description>Idempotently release a DeviceReservation owned by ownerToken with row lock and version check (P0.3).</description>
+    <service verb="release" noun="ComputeDevice" type="rust" location="moqui_device::compute::release_device" transaction="force-new">
+        <description>Puts a running device back to its status and rule set before the claim, or into DbsErrorStop when its
+            configuration was not restored.</description>
         <in-parameters>
             <parameter name="deviceId" required="true"/>
-            <parameter name="ownerToken" required="true"/>
-            <parameter name="reservationVersion" type="Long" required="true"/>
+            <parameter name="previousStatusId"/>
+            <parameter name="previousRuleSetId"/>
+            <parameter name="previousRuleId"/>
             <parameter name="restoreFailed" type="Boolean" default="false"/>
-            <parameter name="lastError"/>
         </in-parameters>
-        <out-parameters>
-            <parameter name="released" type="Boolean"/>
-        </out-parameters>
+        <out-parameters><parameter name="released" type="Boolean"/></out-parameters>
     </service>
 
-    <service verb="reconcile" noun="DeviceReservation" transaction="force-new">
-        <description>
-            Release a reservation whose restore failed, or that expired without a release, after an operator has checked
-            the device and put it back as it was: the note says what was checked.
-        </description>
+    <service verb="reconcile" noun="ComputeDevice" transaction="force-new">
+        <description>Puts back to standstill a device in DbsErrorStop, whose restore failed, or one left in DbsRun by a
+            preparation that ended without a release, after an operator has checked it and put it back as it was: the
+            note says what was checked, and goes to the log.</description>
         <in-parameters>
             <parameter name="deviceId" required="true"/>
             <parameter name="note" required="true"/>
@@ -48,34 +46,29 @@
         <out-parameters><parameter name="reconciled" type="Boolean"/></out-parameters>
         <actions><script>
             if (!ec.user.hasPermission("DEVICE_OPERATE")) throw new Error("Missing DEVICE_OPERATE")
-            const lease = ec.entity.find("moqui.device.DeviceReservation").condition("deviceId", deviceId)
+            const device = ec.entity.find("moqui.device.Device").condition("deviceId", deviceId)
                 .useCache(false).forUpdate(true).one()
-            const expired = lease &amp;&amp; lease.statusId === "DrsReserved" &amp;&amp; (lease.expiresDate == null ||
-                ec.user.timestampMillis(lease.expiresDate) &lt;= ec.user.timestampMillis(ec.user.nowTimestamp))
-            reconciled = !!lease &amp;&amp; (lease.statusId === "DrsRestoreFailed" || expired)
-            if (!reconciled) throw new Error("The reservation of " + deviceId + " is not to reconcile: it is active or released")
-            ec.service.sync().name("update#moqui.device.DeviceReservation").parameters({deviceId, statusId: "DrsReleased",
-                lastError: ("Reconciled by " + ec.user.username + ": " + note).slice(0, 255)}).disableAuthz().call()
+            reconciled = !!device &amp;&amp; (device.statusId === "DbsErrorStop" || device.statusId === "DbsRun")
+            if (!reconciled) throw new Error("Device " + deviceId + " is not to reconcile: it is neither in error stop nor running")
+            ec.service.sync().name("update#moqui.device.Device").parameters({deviceId, statusId: "DbsStandstill",
+                deviceRuleSetId: null, deviceRuleId: null}).disableAuthz().call()
+            ec.logger.warn("Device " + deviceId + " reconciled by " + ec.user.username + " from " + device.statusId + ": " + note)
         </script></actions>
     </service>
 
     <service verb="synchronize" noun="ReservedDevice" transaction="force-new">
-        <description>Validate the active lease before notifying the installed post-commit synchronization rule.</description>
+        <description>Checks that a preparation holds the device (DbsRun) before notifying the installed post-commit
+            synchronization rule.</description>
         <in-parameters>
             <parameter name="deviceId" required="true"/>
-            <parameter name="ownerToken" required="true"/>
-            <parameter name="reservationVersion" type="Long" required="true"/>
             <parameter name="writeDesired" type="Boolean" required="true"/>
         </in-parameters>
         <out-parameters><parameter name="samples" type="List"/></out-parameters>
         <actions><script>
             if (!ec.user.hasPermission("DEVICE_OPERATE")) throw new Error("Missing DEVICE_OPERATE")
-            const lease = ec.entity.find("moqui.device.DeviceReservation").condition("deviceId", deviceId)
+            const device = ec.entity.find("moqui.device.Device").condition("deviceId", deviceId)
                 .useCache(false).forUpdate(true).one()
-            if (!lease || lease.statusId !== "DrsReserved" || lease.ownerToken !== ownerToken ||
-                    Number(lease.version) !== Number(reservationVersion) ||
-                    ec.user.timestampMillis(lease.expiresDate) &lt;= ec.user.timestampMillis(ec.user.nowTimestamp))
-                throw new Error("Device assignment is no longer active")
+            if (!device || device.statusId !== "DbsRun") throw new Error("Device " + deviceId + " is not held by a preparation")
         </script></actions>
     </service>
 
@@ -94,10 +87,8 @@
             <parameter name="inputs" type="Map"/>
             <parameter name="persist" type="Boolean" default="false"/>
             <parameter name="runDevice" default="Y"/>
-            <parameter name="ttlSeconds" type="Integer"/>
         </in-parameters>
         <out-parameters>
-            <parameter name="preparationId"/>
             <parameter name="mathModelRunId"/>
             <parameter name="mathOutcome" type="Map"/>
             <parameter name="restoreOutcome" type="Map"/>
@@ -106,7 +97,6 @@
         <actions>
             <set field="compute" from="ec.resource.script('component://moqui-device/service/moqui/device/Compute.js')"/>
             <set field="answer" from="compute.execute('runPreparedMathModel', context)"/>
-            <set field="preparationId" from="answer.preparationId"/>
             <set field="mathModelRunId" from="answer.mathModelRunId"/>
             <set field="mathOutcome" from="answer.mathOutcome"/>
             <set field="restoreOutcome" from="answer.restoreOutcome"/>

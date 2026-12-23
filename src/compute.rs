@@ -180,26 +180,21 @@ pub fn run_request(
             }
         }
         "DrtWrite" => {
+            // a write goes only to a device that a preparation holds (claim#ComputeDevice)
             let ef = ec
                 .factory()
                 .entity()
                 .ok_or_else(|| Error::new("Entity Engine is not installed"))?;
-            let now_ms = value_as_millis(&moqui_core::user::now_value());
-            let lease = ef
-                .find("moqui.device.DeviceReservation")?
+            let status = ef
+                .find("moqui.device.Device")?
                 .eq("deviceId", Value::string(&device_id))
                 .use_cache(false)
                 .one()?
-                .ok_or_else(|| {
-                    Error::new(format!(
-                        "DEVICE_RESERVATION_REQUIRED: No active DeviceReservation for write on {device_id}"
-                    ))
-                })?;
-            let lease_status = lease.get("statusId").and_then(Value::as_str).unwrap_or("");
-            let lease_exp = lease.get("expiresDate").map(value_as_millis).unwrap_or(0);
-            if lease_status != "DrsReserved" || lease_exp <= now_ms {
+                .and_then(|r| r.get("statusId").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_default();
+            if status != "DbsRun" {
                 return Err(Error::new(format!(
-                    "DEVICE_RESERVATION_REQUIRED: Device {device_id} reservation is not active (status={lease_status})"
+                    "DEVICE_NOT_CLAIMED: Device {device_id} is not held by a preparation (status {status})"
                 )));
             }
             for item in &items {
@@ -311,142 +306,47 @@ pub fn run_request(
     Ok(out)
 }
 
-fn value_as_i64(v: &Value) -> Option<i64> {
-    match v {
-        Value::I64(n) => Some(*n),
-        Value::I32(n) => Some(i64::from(*n)),
-        Value::Decimal(d) => d.to_string().parse().ok(),
-        Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
-}
 
-fn value_as_millis(v: &Value) -> i64 {
-    match v {
-        Value::Timestamp(ts) => ts.as_millisecond(),
-        Value::I64(n) => *n,
-        Value::I32(n) => i64::from(*n),
-        _ => 0,
-    }
-}
 
-/// Atomic reservation acquisition (`moqui.device.ComputeServices.acquire#DeviceReservation`, P0.3).
-pub fn acquire_reservation(
-    ec: &ExecutionContext,
-    _service: &ServiceInfo<'_>,
-    params: &Parameters,
-) -> Result<Parameters, Error> {
-    if !moqui_core::user::has_permission("DEVICE_OPERATE")? {
-        return Err(Error::new("DEVICE_AUTHZ: Missing DEVICE_OPERATE permission"));
-    }
-    let device_id = nested_str(params, "device", "deviceId");
-    let owner_token = nested_str(params, "reservation", "ownerToken");
-    if device_id.is_empty() || owner_token.is_empty() {
-        return Err(Error::new("deviceId and ownerToken are required"));
-    }
-    let ttl_s = params
-        .get("ttlSeconds")
-        .and_then(value_as_i64)
-        .filter(|&n| n > 0)
-        .ok_or_else(|| Error::new("ttlSeconds (> 0) is required"))?;
-
+/// The device row, read with a lock until the transaction ends: two preparations wait for each other here.
+fn locked_device(ec: &ExecutionContext, device_id: &str) -> Result<moqui_core::entity::EntityValue, Error> {
     let ef = ec
         .factory()
         .entity()
         .ok_or_else(|| Error::new("Entity Engine is not installed"))?;
-    let now_val = moqui_core::user::now_value();
-    let now_ms = value_as_millis(&now_val);
-    let expires_ts = match &now_val {
-        Value::Timestamp(ts) => Value::Timestamp(
-            ts.checked_add(std::time::Duration::from_secs(ttl_s as u64))
-                .unwrap_or(*ts),
-        ),
-        _ => Value::I64(now_ms + ttl_s * 1000),
-    };
-
-    // Serialize the first acquisition across server processes, before a lease row exists.
-    ef.find("moqui.device.Device")?
-        .eq("deviceId", Value::string(&device_id))
+    let row = ef
+        .find("moqui.device.Device")?
+        .eq("deviceId", Value::string(device_id))
         .for_update(true)
         .use_cache(false)
         .one()?
         .ok_or_else(|| Error::new(format!("Unknown device {device_id}")))?;
-    let cur = ef
-        .find("moqui.device.DeviceReservation")?
-        .eq("deviceId", Value::string(&device_id))
-        .for_update(true)
-        .use_cache(false)
-        .one()?;
-
-    if let Some(ref row) = cur {
-        let status = row.get("statusId").and_then(Value::as_str).unwrap_or("");
-        if status == "DrsRestoreFailed" {
-            return Err(Error::new(format!(
-                "DEVICE_RESTORE_FAILED: Device {device_id} requires reconciliation before reuse"
-            )));
-        }
-        if status == "DrsReserved" {
-            // a lease that ran out was never released: its configuration may not be restored
-            let expired = row.get("expiresDate").is_none_or(|e| value_as_millis(e) <= now_ms);
-            return Err(Error::new(if expired {
-                format!(
-                    "DEVICE_LEASE_EXPIRED: The reservation of device {device_id} expired without a release; reconcile it before reuse"
-                )
-            } else {
-                format!("DEVICE_BUSY: Device {device_id} has an outstanding reservation")
-            }));
-        }
-    }
-
-    let next_ver: i64 = cur
-        .as_ref()
-        .and_then(|r| r.get("version"))
-        .and_then(value_as_i64)
-        .map(|v| v + 1)
-        .unwrap_or(1);
-
-    let mut svc_in = Parameters::new();
-    svc_in.insert("deviceId".into(), Value::string(&device_id));
-    svc_in.insert("ownerToken".into(), Value::string(&owner_token));
-    svc_in.insert("version".into(), Value::I64(next_ver));
-    svc_in.insert("statusId".into(), Value::string("DrsReserved"));
-    svc_in.insert("acquiredDate".into(), now_val.clone());
-    svc_in.insert("expiresDate".into(), expires_ts.clone());
-    svc_in.insert(
-        "previousPowerLimit".into(),
-        params.get("previousPowerLimit").cloned().unwrap_or(Value::Null),
-    );
-    svc_in.insert("lastError".into(), Value::Null);
-
-    if cur.is_some() {
-        moqui_core::service::call::sync_with(
-            "update#moqui.device.DeviceReservation",
-            &svc_in,
-            &moqui_core::service::call::CallOptions {
-                disable_authz: true,
-                ..Default::default()
-            },
-        )?;
-    } else {
-        moqui_core::service::call::sync_with(
-            "create#moqui.device.DeviceReservation",
-            &svc_in,
-            &moqui_core::service::call::CallOptions {
-                disable_authz: true,
-                ..Default::default()
-            },
-        )?;
-    }
-
-    let mut out = Parameters::new();
-    out.insert("reservationVersion".into(), Value::I64(next_ver));
-    out.insert("acquiredDate".into(), now_val);
-    out.insert("expiresDate".into(), expires_ts);
-    Ok(out)
+    Ok(row)
 }
 
-/// Atomic reservation release (`moqui.device.ComputeServices.release#DeviceReservation`, P0.3).
-pub fn release_reservation(
+fn text_of(row: &moqui_core::entity::EntityValue, field: &str) -> Option<String> {
+    row.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+fn update_device(fields: Vec<(&str, Value)>) -> Result<(), Error> {
+    let mut upd = Parameters::new();
+    for (k, v) in fields {
+        upd.insert(k.into(), v);
+    }
+    moqui_core::service::call::sync_with(
+        "update#moqui.device.Device",
+        &upd,
+        &moqui_core::service::call::CallOptions {
+            disable_authz: true,
+            ..Default::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// `moqui.device.ComputeServices.claim#ComputeDevice`: a device at standstill goes to `DbsRun` with the rule set of the
+/// preparation, under the lock of its row; one that runs is busy, one in `DbsErrorStop` waits for a reconciliation.
+pub fn claim_device(
     ec: &ExecutionContext,
     _service: &ServiceInfo<'_>,
     params: &Parameters,
@@ -455,56 +355,71 @@ pub fn release_reservation(
         return Err(Error::new("DEVICE_AUTHZ: Missing DEVICE_OPERATE permission"));
     }
     let device_id = nested_str(params, "device", "deviceId");
-    let owner_token = nested_str(params, "reservation", "ownerToken");
-    let req_ver = params.get("reservationVersion").and_then(value_as_i64);
-    let restore_failed = params
-        .get("restoreFailed")
-        .and_then(|v| match v {
-            Value::Bool(b) => Some(*b),
-            _ => None,
-        })
-        .unwrap_or(false);
-    let last_error = params
-        .get("lastError")
-        .cloned()
-        .unwrap_or(Value::Null);
-
-    let ef = ec
-        .factory()
-        .entity()
-        .ok_or_else(|| Error::new("Entity Engine is not installed"))?;
-    let cur = ef
-        .find("moqui.device.DeviceReservation")?
-        .eq("deviceId", Value::string(&device_id))
-        .for_update(true)
-        .use_cache(false)
-        .one()?;
-
-    let mut released = false;
-    if let Some(row) = cur {
-        let cur_owner = row.get("ownerToken").and_then(Value::as_str).unwrap_or("");
-        let cur_ver = row.get("version").and_then(value_as_i64);
-        let ver_ok = req_ver.is_some() && req_ver == cur_ver;
-        if cur_owner == owner_token && ver_ok && row.get("statusId").and_then(Value::as_str) == Some("DrsReserved") {
-            let status_id = if restore_failed { "DrsRestoreFailed" } else { "DrsReleased" };
-            let mut upd = Parameters::new();
-            upd.insert("deviceId".into(), Value::string(&device_id));
-            upd.insert("statusId".into(), Value::string(status_id));
-            upd.insert("lastError".into(), last_error);
-            moqui_core::service::call::sync_with(
-                "update#moqui.device.DeviceReservation",
-                &upd,
-                &moqui_core::service::call::CallOptions {
-                    disable_authz: true,
-                    ..Default::default()
-                },
-            )?;
-            released = true;
-        }
+    if device_id.is_empty() {
+        return Err(Error::new("deviceId is required"));
     }
-
+    let row = locked_device(ec, &device_id)?;
+    match text_of(&row, "statusId").as_deref() {
+        Some("DbsRun") | Some("DbsSynchronizedRun") => {
+            return Err(Error::new(format!("DEVICE_BUSY: Device {device_id} is running")));
+        }
+        Some("DbsErrorStop") => {
+            return Err(Error::new(format!(
+                "DEVICE_RESTORE_FAILED: Device {device_id} is in error stop; reconcile it before reuse"
+            )));
+        }
+        Some("DbsDisabled") => {
+            return Err(Error::new(format!("DEVICE_UNAVAILABLE: Device {device_id} is disabled")));
+        }
+        _ => {}
+    }
     let mut out = Parameters::new();
-    out.insert("released".into(), Value::Bool(released));
+    out.insert("previousStatusId".into(), text_of(&row, "statusId").map_or(Value::Null, Value::string));
+    out.insert("previousRuleSetId".into(), text_of(&row, "deviceRuleSetId").map_or(Value::Null, Value::string));
+    out.insert("previousRuleId".into(), text_of(&row, "deviceRuleId").map_or(Value::Null, Value::string));
+    update_device(vec![
+        ("deviceId", Value::string(&device_id)),
+        ("statusId", Value::string("DbsRun")),
+        ("deviceRuleSetId", params.get("deviceRuleSetId").cloned().unwrap_or(Value::Null)),
+        ("deviceRuleId", params.get("deviceRuleId").cloned().unwrap_or(Value::Null)),
+    ])?;
+    Ok(out)
+}
+
+/// `moqui.device.ComputeServices.release#ComputeDevice`: a running device goes back to its status and rule set before
+/// the claim, or to `DbsErrorStop` when its configuration was not restored.
+pub fn release_device(
+    ec: &ExecutionContext,
+    _service: &ServiceInfo<'_>,
+    params: &Parameters,
+) -> Result<Parameters, Error> {
+    if !moqui_core::user::has_permission("DEVICE_OPERATE")? {
+        return Err(Error::new("DEVICE_AUTHZ: Missing DEVICE_OPERATE permission"));
+    }
+    let device_id = nested_str(params, "device", "deviceId");
+    let restore_failed = matches!(params.get("restoreFailed"), Some(Value::Bool(true)));
+    let row = locked_device(ec, &device_id)?;
+    let mut out = Parameters::new();
+    if text_of(&row, "statusId").as_deref() != Some("DbsRun") {
+        out.insert("released".into(), Value::Bool(false));
+        return Ok(out);
+    }
+    let back = |k: &str| params.get(k).cloned().unwrap_or(Value::Null);
+    let status = if restore_failed {
+        Value::string("DbsErrorStop")
+    } else {
+        match back("previousStatusId") {
+            Value::Null => Value::string("DbsStandstill"),
+            v => v,
+        }
+    };
+    update_device(vec![
+        ("deviceId", Value::string(&device_id)),
+        ("statusId", status),
+        ("deviceRuleSetId", back("previousRuleSetId")),
+        ("deviceRuleId", back("previousRuleId")),
+    ])?;
+    out.insert("released".into(), Value::Bool(true));
     Ok(out)
 }
 

@@ -1,5 +1,17 @@
 const lib = ec.resource.script("component://moqui-device/test/Devices/DevicesSpecLib.js")
 const {users, ensureUsers, asUser} = lib
+const deviceOf = id => lib.system(() => ec.entity.find("moqui.device.Device").condition("deviceId", id).useCache(false).one())
+const call = (name, params) => {
+    try {
+        const out = ec.service.sync().name(name).parameters(params).call()
+        const error = ec.message.hasError() ? ec.message.getErrorsString() : null
+        return error ? {error} : {out}
+    } catch (e) {
+        return {error: String(e) + ec.message.getErrorsString()}
+    } finally {
+        ec.message.clearErrors()
+    }
+}
 
 spec({
     setupSpec() {
@@ -7,7 +19,7 @@ spec({
     }
 })
 
-feature("ComputeServices.run#PreparedMathModel prepares 220->180->220 and releases reservation", {
+feature("ComputeServices.run#PreparedMathModel prepares 220->180->220 and puts the device back at standstill", {
     when() {
         return asUser("john.doe", () => {
             const out = ec.service.sync().name("moqui.device.ComputeServices.run#PreparedMathModel").parameters({
@@ -15,20 +27,19 @@ feature("ComputeServices.run#PreparedMathModel prepares 220->180->220 and releas
                 deviceRuleSetId: "GpuTrainPrep",
                 runDevice: "Y"
             }).call()
-            const {res, obs} = lib.system(() => ({
-                res: ec.entity.find("moqui.device.DeviceReservation").condition("deviceId", "GPU_A").useCache(false).one(),
-                obs: ec.entity.find("moqui.math.Parameter").condition("parameterId", "GPU_A_PWR_OBS").useCache(false).one()
-            }))
-            return {out, res, obs}
+            const obs = lib.system(() =>
+                ec.entity.find("moqui.math.Parameter").condition("parameterId", "GPU_A_PWR_OBS").useCache(false).one())
+            return {out, dev: deviceOf("GPU_A"), obs}
         })
     },
-    then({out, res, obs}) {
-        out.preparationId != null
+    then({out, dev, obs}) {
         out.resourceDescriptor.backend == "cpu"
+        out.resourceDescriptor.reservationToken == null
         out.restoreOutcome.status == "RESTORED"
         out.restoreOutcome.verifiedCount >= 1
         (obs.numericValue.toNumber ? obs.numericValue.toNumber() : Number(obs.numericValue)) == 220
-        res.statusId == "DrsReleased"
+        dev.statusId == "DbsStandstill"
+        dev.deviceRuleSetId == null
     }
 })
 
@@ -48,7 +59,7 @@ feature("ComputeServices.run#PreparedMathModel supports read-only profile withou
     }
 })
 
-feature("ComputeServices.run#PreparedMathModel refuses runDevice=N physical writes and releases cleanly", {
+feature("ComputeServices.run#PreparedMathModel refuses runDevice=N physical writes and puts the device back", {
     when() {
         return asUser("john.doe", () => {
             const out = ec.service.sync().name("moqui.device.ComputeServices.run#PreparedMathModel").parameters({
@@ -84,36 +95,38 @@ feature("ComputeServices.run#PreparedMathModel refuses caller without DEVICE_OPE
     }
 })
 
-feature("Only one concurrent transaction acquires a device reservation", {
+feature("Only one of two concurrent transactions claims a device, the other finds it busy", {
     when() {
-        const outcomes = parallel(2, (threadNum) => {
+        const outcomes = parallel(2, () => {
             const helpers = ec.resource.script("component://moqui-device/test/Devices/DevicesSpecLib.js")
             return helpers.asUser("john.doe", () => {
-                const ownerToken = "CONCURRENT_" + threadNum
                 try {
-                    const out = ec.service.sync().name("moqui.device.ComputeServices.acquire#DeviceReservation")
-                        .parameters({deviceId: "GPU_A", ownerToken, ttlSeconds: 300}).call()
-                    if (!ec.message.hasError()) return {ownerToken, version: Number(out.reservationVersion)}
-                    const error = ec.message.getErrorsString()
-                    ec.message.clearErrors()
-                    return {error}
+                    const out = ec.service.sync().name("moqui.device.ComputeServices.claim#ComputeDevice")
+                        .parameters({deviceId: "GPU_A", deviceRuleSetId: "GpuTrainPrep"}).call()
+                    const error = ec.message.hasError() ? ec.message.getErrorsString() : null
+                    return error ? {error} : {previousStatusId: out.previousStatusId}
                 } catch (e) {
-                    const error = String(e) + ec.message.getErrorsString()
+                    return {error: String(e) + ec.message.getErrorsString()}
+                } finally {
                     ec.message.clearErrors()
-                    return {error}
                 }
             })
         }, {}, {transaction: false})
-        const winners = outcomes.filter(o => o.version > 0)
+        const winners = outcomes.filter(o => o.previousStatusId)
+        const running = deviceOf("GPU_A")
         for (const winner of winners) {
-            asUser("john.doe", () => ec.service.sync().name("moqui.device.ComputeServices.release#DeviceReservation")
-                .parameters({deviceId: "GPU_A", ownerToken: winner.ownerToken, reservationVersion: winner.version}).call())
+            asUser("john.doe", () => call("moqui.device.ComputeServices.release#ComputeDevice",
+                {deviceId: "GPU_A", previousStatusId: winner.previousStatusId}))
         }
-        return {winners, busy: outcomes.filter(o => String(o.error).includes("DEVICE_BUSY"))}
+        return {winners, busy: outcomes.filter(o => String(o.error).includes("DEVICE_BUSY")), running, after: deviceOf("GPU_A")}
     },
-    then({winners, busy}) {
+    then({winners, busy, running, after}) {
         winners.length == 1
+        winners[0].previousStatusId == "DbsStandstill"
         busy.length == 1
+        running.statusId == "DbsRun"
+        running.deviceRuleSetId == "GpuTrainPrep"
+        after.statusId == "DbsStandstill"
     }
 })
 
@@ -139,15 +152,12 @@ feature("ComputeServices.run#PreparedMathModel prepares GPU_B (250->180->250) an
                 },
                 runDevice: "Y"
             }).call()
-            const {res, reqB} = lib.system(() => ({
-                res: ec.entity.find("moqui.device.DeviceReservation").condition("deviceId", "GPU_B").useCache(false).one(),
-                reqB: ec.entity.find("moqui.math.Parameter").condition("parameterId", "GPU_B_PWR_REQ").useCache(false).one()
-            }))
-            return {out, res, reqB}
+            const reqB = lib.system(() =>
+                ec.entity.find("moqui.math.Parameter").condition("parameterId", "GPU_B_PWR_REQ").useCache(false).one())
+            return {out, dev: deviceOf("GPU_B"), reqB}
         })
     },
-    then({out, res, reqB}) {
-        out.preparationId != null
+    then({out, dev, reqB}) {
         out.mathModelRunId != null
         out.mathOutcome.status == "Solved"
         out.mathOutcome.engine == "MmsmCandle"
@@ -155,11 +165,11 @@ feature("ComputeServices.run#PreparedMathModel prepares GPU_B (250->180->250) an
         out.resourceDescriptor.backend == "cpu"
         out.restoreOutcome.status == "RESTORED"
         (reqB.numericValue.toNumber ? reqB.numericValue.toNumber() : Number(reqB.numericValue)) == 250
-        res.statusId == "DrsReleased"
+        dev.statusId == "DbsStandstill"
     }
 })
 
-feature("ComputeServices.run#PreparedMathModel restores 220W and releases reservation when run#MathModel fails", {
+feature("ComputeServices.run#PreparedMathModel restores 220W and puts the device back when run#MathModel fails", {
     when() {
         return asUser("john.doe", () => {
             let err = null
@@ -177,23 +187,22 @@ feature("ComputeServices.run#PreparedMathModel restores 220W and releases reserv
                 err = ec.message.getErrorsString()
                 ec.message.clearErrors()
             }
-            const {res, reqA, obsA} = lib.system(() => ({
-                res: ec.entity.find("moqui.device.DeviceReservation").condition("deviceId", "GPU_A").useCache(false).one(),
+            const {reqA, obsA} = lib.system(() => ({
                 reqA: ec.entity.find("moqui.math.Parameter").condition("parameterId", "GPU_A_PWR_REQ").useCache(false).one(),
                 obsA: ec.entity.find("moqui.math.Parameter").condition("parameterId", "GPU_A_PWR_OBS").useCache(false).one()
             }))
-            return {err, res, reqA, obsA}
+            return {err, dev: deviceOf("GPU_A"), reqA, obsA}
         })
     },
-    then({err, res, reqA, obsA}) {
+    then({err, dev, reqA, obsA}) {
         err != null
         (reqA.numericValue.toNumber ? reqA.numericValue.toNumber() : Number(reqA.numericValue)) == 220
         (obsA.numericValue.toNumber ? obsA.numericValue.toNumber() : Number(obsA.numericValue)) == 220
-        res.statusId == "DrsReleased"
+        dev.statusId == "DbsStandstill"
     }
 })
 
-feature("A check refuses a device below its bound, releases it, and the preparation is recorded", {
+feature("A check refuses a device below its bound and puts it back at standstill", {
     when() {
         const setBound = value => lib.system(() => ec.service.sync().name("update#moqui.math.Parameter")
             .parameters({parameterId: "CFG_GPU_READONLY_MEM", numericValue: value}).call())
@@ -214,52 +223,44 @@ feature("A check refuses a device below its bound, releases it, and the preparat
         } finally {
             setBound(1073741824)
         }
-        const {res, runs} = lib.system(() => ({
-            res: ec.entity.find("moqui.device.DeviceReservation").condition("deviceId", "GPU_A").useCache(false).one(),
-            runs: ec.entity.find("moqui.device.DevicePreparationRun").condition("deviceId", "GPU_A")
-                .condition("deviceRuleSetId", "GpuTrainReadOnly").orderBy("-createdDate").useCache(false).list()
-        }))
-        return {err, res, failed: runs.find(r => r.mathStatus === "FAILED")}
+        return {err, dev: deviceOf("GPU_A")}
     },
-    then({err, res, failed}) {
+    then({err, dev}) {
         err != null && err.includes("ASSERTION_FAILED: GpuFreeBytes min")
-        res.statusId == "DrsReleased"
-        failed != null
-        failed.errorMessage.includes("ASSERTION_FAILED")
+        dev.statusId == "DbsStandstill"
+        dev.deviceRuleSetId == null
     }
 })
 
-feature("A reservation that expired without a release is reconciled before the device is reserved again", {
+feature("A device whose restore failed stays in error stop until an operator reconciles it", {
     when() {
-        const acquire = owner => asUser("john.doe", () => {
-            try {
-                const out = ec.service.sync().name("moqui.device.ComputeServices.acquire#DeviceReservation")
-                    .parameters({deviceId: "GPU_B", ownerToken: owner, ttlSeconds: 300}).call()
-                const error = ec.message.hasError() ? ec.message.getErrorsString() : null
-                ec.message.clearErrors()
-                return error ? {error} : {version: Number(out.reservationVersion)}
-            } catch (e) {
-                const error = String(e) + ec.message.getErrorsString()
-                ec.message.clearErrors()
-                return {error}
-            }
-        })
-        const first = acquire("EXPIRING")
-        lib.system(() => ec.service.sync().name("update#moqui.device.DeviceReservation")
-            .parameters({deviceId: "GPU_B", expiresDate: ec.user.nowTimestamp}).call())
-        const refused = acquire("NEXT")
-        const reconciled = asUser("john.doe", () => ec.service.sync()
-            .name("moqui.device.ComputeServices.reconcile#DeviceReservation")
-            .parameters({deviceId: "GPU_B", note: "power limit read back at 250 W"}).call())
-        const again = acquire("AFTER")
-        asUser("john.doe", () => ec.service.sync().name("moqui.device.ComputeServices.release#DeviceReservation")
-            .parameters({deviceId: "GPU_B", ownerToken: "AFTER", reservationVersion: again.version}).call())
-        return {first, refused, reconciled, again}
+        const claim = () => asUser("john.doe", () => call("moqui.device.ComputeServices.claim#ComputeDevice",
+            {deviceId: "GPU_B", deviceRuleSetId: "GpuTrainPrepB"}))
+        const first = claim()
+        const failed = asUser("john.doe", () => call("moqui.device.ComputeServices.release#ComputeDevice",
+            {deviceId: "GPU_B", previousStatusId: first.out.previousStatusId, restoreFailed: true}))
+        const stopped = deviceOf("GPU_B")
+        const refused = claim()
+        const notHeld = asUser("john.doe", () => call("moqui.device.ComputeServices.synchronize#ReservedDevice",
+            {deviceId: "GPU_B", writeDesired: false}))
+        const reconciled = asUser("john.doe", () => call("moqui.device.ComputeServices.reconcile#ComputeDevice",
+            {deviceId: "GPU_B", note: "power limit read back at 250 W"}))
+        const again = claim()
+        asUser("john.doe", () => call("moqui.device.ComputeServices.release#ComputeDevice",
+            {deviceId: "GPU_B", previousStatusId: again.out?.previousStatusId}))
+        const notStopped = asUser("john.doe", () => call("moqui.device.ComputeServices.reconcile#ComputeDevice",
+            {deviceId: "GPU_B", note: "nothing to do"}))
+        return {first, failed, stopped, refused, notHeld, reconciled, again, notStopped, after: deviceOf("GPU_B")}
     },
-    then({first, refused, reconciled, again}) {
-        first.version > 0
-        refused.error.includes("DEVICE_LEASE_EXPIRED")
-        reconciled.reconciled == true
-        again.version == first.version + 1
+    then({first, failed, stopped, refused, notHeld, reconciled, again, notStopped, after}) {
+        first.out.previousStatusId == "DbsStandstill"
+        failed.out.released == true
+        stopped.statusId == "DbsErrorStop"
+        refused.error.includes("DEVICE_RESTORE_FAILED")
+        notHeld.error.includes("not held by a preparation")
+        reconciled.out.reconciled == true
+        again.out.previousStatusId == "DbsStandstill"
+        notStopped.error.includes("not to reconcile")
+        after.statusId == "DbsStandstill"
     }
 })
