@@ -39,6 +39,7 @@ fn register(registry: &mut NativeRegistry) -> Result<(), Error> {
     registry.service_function("moqui_device::inbound::store_samples", inbound::store_samples)?;
     registry.service_function("moqui_device::content::transfer_files", content::transfer_files)?;
     registry.service_function("moqui_device::compute::run_request", compute::run_request)?;
+    registry.service_function("moqui_device::compute::run_nvidia_request", compute::run_nvidia_request)?;
     registry.service_function("moqui_device::compute::claim_device", compute::claim_device)?;
     registry.service_function("moqui_device::compute::release_device", compute::release_device)
 }

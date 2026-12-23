@@ -264,3 +264,17 @@ feature("A device whose restore failed stays in error stop until an operator rec
         after.statusId == "DbsStandstill"
     }
 })
+
+feature("An NVIDIA request reads through nvidia-smi and never falls back to the simulated driver", {
+    when() {
+        const read = deviceId => asUser("john.doe", () => call("moqui.device.ComputeServices.run#NvidiaRequest",
+            {device: {deviceId}, request: {requestName: "AccPreRead", requestTypeEnumId: "DrtRead"},
+             requestItemList: [{parameterId: "GPU_A_TEMP", query: "gpu:temperature_c"}]}))
+        return {gpu: read("GPU_A"), noUuid: read("RT_A")}
+    },
+    then({gpu, noUuid}) {
+        // GPU_A's uuid names no GPU of this machine: nvidia-smi is missing, or finds no such GPU
+        gpu.error.includes("nvidia-smi")
+        noUuid.error.includes("has no PhysicalDevice uuid")
+    }
+})

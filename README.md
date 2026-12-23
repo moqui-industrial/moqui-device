@@ -375,6 +375,9 @@ The services are in three files, plus the planner:
 | `DeviceAcquisitionServices.store#Samples`, `store#LogSamples` | Store the values a driver read or received in `Parameter`, `ParameterLog` or `DeviceLog` |
 | `DeviceAcquisitionServices.start#Subscriptions` | Keeps the subscriptions and polling of this gateway running, after a restart and after a fault |
 | `DeviceAcquisitionServices.get#GatewayScope`, `get#StartupSubscriptions` | The devices this gateway serves and the subscriptions and polling of their controllers |
+| `ComputeServices.run#ComputeRequest` | The driver of a simulated accelerator, for tests and demos: discovery, readings of power limit, memory, temperature and use, and the write of the requested power limit to a device a preparation holds |
+| `ComputeServices.run#NvidiaRequest` | The driver of an NVIDIA GPU, found by the `uuid` of its `PhysicalDevice`: the same requests through `nvidia-smi` (`moqui-device@nvidia-smi`, within `nvidia-smi-timeout-ms`); a power limit outside the bounds the GPU reports is refused before it is sent, and a machine without the NVIDIA driver gives an error, never the simulated values |
+| `ComputeServices.run#PreparedMathModel` | Holds a device by its status, applies the configuration of a rule set, runs a math model on the resource it describes, and restores the configuration |
 | `TrajectoryPlannerServices.run#RobotArmTrajectoryPlanner` | Plans TCP waypoints with the ONNX model of a `MathModel` and persists the trajectory |
 | `TrajectoryPlannerServices.run#OpenVla`, `run#OpenVlaGrounding` | Send a device image and an instruction to OpenVLA; locate an object, optionally saved as vectors |
 

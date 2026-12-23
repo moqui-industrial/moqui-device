@@ -7,6 +7,13 @@
         <implements service="moqui.device.DeviceServices.run#DeviceRequestInternal"/>
     </service>
 
+    <service verb="run" noun="NvidiaRequest" type="rust" location="moqui_device::compute::run_nvidia_request">
+        <description>The driver of an NVIDIA GPU, found by the uuid of its PhysicalDevice: reads and writes through
+            nvidia-smi (moqui-device@nvidia-smi), the same queries as run#ComputeRequest; a power limit outside the bounds
+            the GPU reports is refused before it is sent.</description>
+        <implements service="moqui.device.DeviceServices.run#DeviceRequestInternal"/>
+    </service>
+
     <service verb="claim" noun="ComputeDevice" type="rust" location="moqui_device::compute::claim_device" transaction="force-new">
         <description>Puts a device at standstill into DbsRun with the rule set of a preparation, under the lock of its row:
             a running device is DEVICE_BUSY, one in DbsErrorStop waits for reconcile#ComputeDevice.</description>
