@@ -31,4 +31,11 @@
             <subscreens-item name="Devices" menu-title="Devices" menu-index="45" location="component://moqui-device/screen/Devices.xml"/>
         </screen>
     </screen-facade>
+    <!-- A Device a CategoryObject refers to, and what may be read of it (moqui-math docs/CategoryObjects.md). -->
+    <moqui-math>
+        <object-source name="moqui.device.Device" permission="MATH_MODEL_RUN">
+            <projection name="description" fields="description"/>
+            <projection name="status" fields="statusId"/>
+        </object-source>
+    </moqui-math>
 </moqui-conf>
