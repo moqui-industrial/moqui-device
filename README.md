@@ -603,14 +603,14 @@ MathModelDef ──► MathModel ──► MathModelRun ──► MathModelPerf
 | `MathModel` (`TrjPlannerMlp6DofV1`) | Versioned production instance; governed by `MathModelStatusFlow` |
 | `MathModelDefContent` | Points to the ONNX file via `component://moqui-device/data/ml/trajectory_planner.onnx` |
 | `MathModelRun` | Execution record storing input parameters as JSON and output summary; datasource configuration governs transaction isolation |
-| `MathModelPerf` | Performance counters: `totalDurationSec` (end-to-end), `inferenceLatencyMs` (native inference, provider call or explicit demo generation), `throughputSamplesSec` |
+| `MathModelPerf` | Performance counters: `totalDurationSec` (end-to-end), `inferenceLatencyMicros` (native inference, provider call or explicit demo generation), `throughputSamplesSec` |
 | `MathModelData` | Three rows per run: output `ApproximatedFunction` + input `Vector` for startPose and goalPose |
 | `ApproximatedFunction` | The trajectory container; `vectorSpaceEnumId = EngTcpPose6Dof` (tool center point pose space) |
 | `ParametricPath` | Path-level metadata; `profileEnumId = PppfTrajectoryProfile` |
 | `Trajectory` | Time-tagged motion; `controlMethodEnumId = PtcmNNControl` |
 | `ApproximatedFunctionSample` (×10) | One per waypoint (WP0000–WP0009); start, waypoint, end type |
 | `ParametricPathPoint` (×10) | Path geometry for each sample |
-| `TrajectoryPoint` (×10) | Absolute time offset in milliseconds (uniform 1 s total) |
+| `TrajectoryPoint` (×10) | Absolute time offset in whole microseconds, `t_i = round(i·D/(N−1))` over the movement duration `durationMicros` (default 1 s), from `get#WaypointTimes` |
 | `Vector` + `VectorComponent` | Per-waypoint 6-DOF TCP pose vector; plus separate vectors for startPose and goalPose |
 
 ### Model lifecycle tracking
@@ -626,7 +626,7 @@ The `MathModel` lifecycle is governed by `MathModelStatusFlow`
 - `approximatedFunctionId` — direct FK to the output trajectory
 
 `MathModelPerf` records two timing levels: `totalDurationSec` covers the full
-service call including entity persistence; `inferenceLatencyMs` covers the native
+service call including entity persistence; `inferenceLatencyMicros` covers the native
 load/inference, provider call or demo generation. Neither timing field establishes
 a hard real-time control cycle budget.
 
@@ -672,7 +672,7 @@ definition. Once the binding is in place it becomes possible to:
 - **Close the feedback loop**: bind the velocity and acceleration derivatives
   to feed-forward parameters of the drive, reducing tracking error without
   requiring explicit PID tuning changes. `moqui.math.MathServices.derive#ApproximatedFunction`
-  computes them from the waypoints and `TrajectoryPoint.pointTimeOffsetMillis`, per
+  computes them from the waypoints and `TrajectoryPoint.pointTimeOffsetMicros`, per
   second, and with `persist=true` writes each as an `ApproximatedFunction` linked to
   the trajectory (moqui-math `docs/SampledFunctions.md`). The X, Y, Z velocities are
   those of the tool; the rates of the angles A, B, C are not its angular velocity.

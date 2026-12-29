@@ -99,6 +99,7 @@ feature("a rule set with a trajectory renders the trajectory points of the forme
         out.files[0].content.includes("Trajectory.points[0].pos.v[0]:=100")
         out.files[0].content.includes("Trajectory.points[1].pos.v[2]:=350")
         out.files[0].content.includes("Trajectory.points[0].timeOffsetMs:=500")
+        out.files[0].content.includes("Trajectory.points[1].timeOffsetMs:=1000.5")
         out.files[0].content.includes("Trajectory.points[0].bufferMode:=3")
         out.files[0].content.includes("Trajectory.points[0].transitionMode:=0")
         out.files[0].content.includes("Trajectory.points[0].blendingMode:=10")
@@ -167,6 +168,11 @@ feature("the ONNX planner persists the waypoints of the bundled model", {
         const parameters = {mathModelId: "TrjPlannerMlp6DofV1", startPose: [0, 0, 0, 0, 0, 0], goalPose: [1, 2, 3, 0, 0, 0]}
         const result = call("moqui.device.TrajectoryPlannerServices.run#RobotArmTrajectoryPlanner", parameters)
         call("moqui.device.TrajectoryPlannerServices.run#RobotArmTrajectoryPlanner", parameters)
+        // TM16 the movement lasts what was asked, whatever the inference took
+        const slow = call("moqui.device.TrajectoryPlannerServices.run#RobotArmTrajectoryPlanner",
+            Object.assign({durationMicros: 2500000}, parameters))
+        const lastTime = id => Math.max(...ec.entity.find("moqui.math.TrajectoryPoint").condition("approximatedFunctionId", id)
+            .list().map(p => Number(p.pointTimeOffsetMicros)))
         const find = entityName => ec.entity.find(entityName).condition("approximatedFunctionId", result.approximatedFunctionId)
         return {
             result,
@@ -177,7 +183,9 @@ feature("the ONNX planner persists the waypoints of the bundled model", {
             points: find("moqui.math.TrajectoryPoint").count(),
             run: ec.entity.find("moqui.math.MathModelRun").condition("mathModelRunId", result.mathModelRunId).one(),
             perf: ec.entity.find("moqui.math.MathModelPerf").condition("mathModelPerfId", result.mathModelPerfId).one(),
-            data: ec.entity.find("moqui.math.MathModelData").condition("generatedByRunId", result.mathModelRunId).count()
+            data: ec.entity.find("moqui.math.MathModelData").condition("generatedByRunId", result.mathModelRunId).count(),
+            last: lastTime(result.approximatedFunctionId), lastSlow: lastTime(slow.approximatedFunctionId),
+            latency: Number(ec.entity.find("moqui.math.MathModelPerf").condition("mathModelPerfId", slow.mathModelPerfId).one().inferenceLatencyMicros)
         }
     },
     then(out) {
@@ -190,6 +198,8 @@ feature("the ONNX planner persists the waypoints of the bundled model", {
         out.data == 3
         out.loads == 1
         out.sessions == 1
+        out.last == 1000000 && out.lastSlow == 2500000
+        out.latency >= 0 && out.latency != 2500000
     }
 })
 
@@ -278,5 +288,45 @@ feature("OpenVLA errors do not produce a success response", {
     },
     then(out) {
         out.message != null
+    }
+})
+
+const WT = "moqui.device.TrajectoryPlannerServices.get#WaypointTimes"
+feature("waypoints are spread over the movement in whole microseconds, ending exactly at its duration", {
+    when() {
+        const times = (n, d = 1000000) => call(WT, {waypointCount: n, durationMicros: d}).times.map(Number)
+        const steps = t => t.slice(1).map((x, i) => x - t[i])
+        return Object.fromEntries([2, 61, 1001, 2001, 8001].map(n => [n, times(n)]).concat([
+            ["one", times(1)], ["tight", times(4, 3)], ["steps61", steps(times(61))], ["steps8001", steps(times(8001))],
+            ["whole", [2, 61, 1001, 2001, 8001].every(n => times(n).every(Number.isInteger))]
+        ]))
+    },
+    then(out) {
+        out[2].join(",") == "0,1000000"
+        out[61][0] == 0 && out[61][60] == 1000000 && out[61][1] == 16667 && out[61][30] == 500000
+        out[1001][1] == 1000 && out[1001][1000] == 1000000
+        out[2001][1] == 500 && out[2001][2000] == 1000000
+        out[8001][1] == 125 && out[8001][8000] == 1000000
+        out.one.join(",") == "0"
+        out.tight.join(",") == "0,1,2,3"
+        out.steps61.every(s => s == 16666 || s == 16667)
+        out.steps8001.every(s => s == 125)
+        out.whole
+    }
+})
+
+feature("waypoint times are refused when no waypoint, no duration or too little resolution", {
+    allowMessageErrors: true,
+    when() {
+        // each refusal alone: the errors of one call cleared before the next
+        const refused = (n, d) => {
+            try { return failure(() => call(WT, {waypointCount: n, durationMicros: d})) } finally { ec.message.clearErrors() }
+        }
+        return {none: refused(0, 1000000), zero: refused(2, 0), negative: refused(2, -5), tight: refused(5, 3)}
+    },
+    then(out) {
+        out.none.includes("No waypoint")
+        out.zero.includes("positive whole number") && out.negative.includes("positive whole number")
+        out.tight.includes("do not fit in 3 µs")
     }
 })

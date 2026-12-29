@@ -21,6 +21,14 @@ const refuse = message => {
     return {}
 }
 
+/** Whole microseconds as the milliseconds the PLC recipe expects (timeOffsetMs), written exactly: 333333 → "333.333". */
+function millisText(micros) {
+    const us = Number(micros)
+    if (!Number.isSafeInteger(us)) throw new Error(`a time offset of ${micros} µs is not a whole number of microseconds`)
+    const abs = Math.abs(us), fraction = String(abs % 1000).padStart(3, "0").replace(/0+$/, "")
+    return (us < 0 ? "-" : "") + String(Math.trunc(abs / 1000)) + (fraction ? "." + fraction : "")
+}
+
 // The members of the user groups with the permission, by the dates of the grant and of the membership.
 function permissionUsers(userPermissionId) {
     const groupIds = list(
@@ -239,7 +247,7 @@ function trajectoryLines(functionId, g) {
         g.lines.push([`${prefix}.sequenceNum`, String(sample.sequenceNum)])
         g.lines.push([
             `${prefix}.timeOffsetMs`,
-            point.pointTimeOffsetMillis != null ? String(point.pointTimeOffsetMillis) : "0.0"
+            point.pointTimeOffsetMicros != null ? millisText(point.pointTimeOffsetMicros) : "0.0"
         ])
         g.lines.push([`${prefix}.isBreakPoint`, point.isBreakPoint === "Y" ? "TRUE" : "FALSE"])
         g.lines.push([`${prefix}.hasBlendingOverride`, point.blendingEnumId != null ? "TRUE" : "FALSE"])

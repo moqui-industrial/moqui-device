@@ -91,10 +91,7 @@ along with this software (see the LICENSE.md file). If not, see
         modelTypeEnumId="MmtDlFeedforward" usageContextEnumId="MmucInference"
         domainEnumId="MmdEngineering" serviceName="moqui.device.TrajectoryPlannerServices.run#RobotArmTrajectoryPlanner"
         modelName="6-DOF TCP Waypoint Planner"
-        description="AI waypoint planner whose service contract is now TCP-pose based.
-            Input: [tcp_start(6) ‖ tcp_goal(6)] with TCP components [X,Y,Z,A,B,C].
-            Output: N_WAYPOINTS × 6 TCP poses (flat). Retrain or replace the bundled
-            ONNX model accordingly before production use."
+        description="AI waypoint planner on TCP poses. Input: [tcp_start(6) ‖ tcp_goal(6)], components [X,Y,Z,A,B,C]. Output: N_WAYPOINTS × 6 TCP poses (flat). Retrain or replace the bundled ONNX model before production use."
         versionNumber="1" releaseStatusId="MathModelProduction"/>
 
     <!-- ========== MathModelDefIdentification: internal registry ========== -->
@@ -102,7 +99,7 @@ along with this software (see the LICENSE.md file). If not, see
         externalSystemEnumId: MmesInternal (Internal Registry)
         externalId: moqui-device/trajectory-planner-mlp-6dof
     -->
-    <moqui.math.MathModelDefIdentification mathModelDefId="TrjPlannerMlp6Dof"
+    <moqui.math.MathModelDefIdentification mathModelDefIdentificationId="TrjPlannerMlp6DofInternal" mathModelDefId="TrjPlannerMlp6Dof"
         externalSystemEnumId="MmesInternal" fromDate="2026-06-22 00:00:00"
         externalId="moqui-device/trajectory-planner-mlp-6dof" externalVersion="1.0"
         isPrimary="Y" description="Internal identifier for the bundled 6-DOF TCP waypoint planner model."/>

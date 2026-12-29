@@ -246,7 +246,7 @@ impl Sessions {
         }
     }
 
-    /// runInference: the waypoints of the model at the location and the milliseconds the model ran.
+    /// runInference: the waypoints of the model at the location and the microseconds the model ran.
     fn run_inference(
         &self,
         ec: &ExecutionContext,
@@ -409,7 +409,7 @@ mod onnx {
         let outputs = session
             .run(ort::inputs![input_name => tensor])
             .map_err(|error| error.to_string())?;
-        let latency = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let latency = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         let (_, values) = outputs
             .get(&output_name)
             .ok_or_else(|| "the model gave no output".to_string())?
@@ -475,7 +475,7 @@ impl ToolFactory for TrajectoryGeneratorFactory {
              normalizeNumberList(value: unknown, fieldName: string, minSize?: number | null): unknown[] | null; \
              imageBase64(location: string): string; \
              runInference(onnxContentLocation: string, startPose: number[], goalPose: number[]): \
-             { waypoints: number[][]; waypointCount: number; inferenceLatencyMs: number }; \
+             { waypoints: number[][]; waypointCount: number; inferenceLatencyMicros: number }; \
              sessionCount(): number; loadCount(): number; clear(): void }",
         )
     }
@@ -529,7 +529,7 @@ impl Tool for TrajectoryGenerator {
                         ),
                         ("waypointCount".to_string(), Value::I64(count as i64)),
                         (
-                            "inferenceLatencyMs".to_string(),
+                            "inferenceLatencyMicros".to_string(),
                             Value::I64(i64::try_from(latency).unwrap_or(i64::MAX)),
                         ),
                     ]

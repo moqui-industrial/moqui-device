@@ -293,6 +293,43 @@ along with this software (see the LICENSE.md file). If not, see
 
     <!-- ========== Trajectory Planner ========== -->
 
+    <service verb="get" noun="WaypointTimes">
+        <description>
+            The planned time of each of N waypoints spread evenly over a movement of D microseconds:
+            t_i = round(i * D / (N - 1)), so t_0 = 0 and t_(N-1) = D exactly, with no error that adds up along the
+            path. One waypoint is at 0. Refused: no waypoint, a duration that is not a positive whole number of
+            microseconds, and more steps than microseconds (N - 1 > D), where two waypoints would share an instant.
+            The movement duration has nothing to do with the time the inference took.
+        </description>
+        <in-parameters>
+            <parameter name="waypointCount" type="Long" required="true"/>
+            <parameter name="durationMicros" type="Long" required="true"/>
+        </in-parameters>
+        <out-parameters>
+            <parameter name="times" type="List"><description>Whole microseconds, one per waypoint, increasing.</description></parameter>
+        </out-parameters>
+        <actions>
+            <script><![CDATA[
+                const n = Number(waypointCount), d = Number(durationMicros)
+                const waypointTimes = (() => {
+                    if (!Number.isSafeInteger(n) || n < 1)
+                        return ec.message.addError(`No waypoint to place in time: the waypoint count is ${waypointCount}`)
+                    if (!Number.isSafeInteger(d) || d <= 0)
+                        return ec.message.addError(`The movement duration is ${durationMicros} µs: it must be a positive whole number of microseconds`)
+                    if (n - 1 > d)
+                        return ec.message.addError(`${n} waypoints do not fit in ${d} µs: two of them would share an instant`)
+                    if (n === 1) return [0]
+                    // i * d is exact while (n - 1) * d stays below 2^53
+                    if (!Number.isSafeInteger((n - 1) * d))
+                        return ec.message.addError(`${n} waypoints over ${d} µs exceed the exact integer range`)
+                    return Array.from({length: n}, (_, k) => Math.round(k * d / (n - 1)))
+                })()
+            ]]></script>
+            <if condition="ec.message.hasError()"><return/></if>
+            <set field="times" from="waypointTimes"/>
+        </actions>
+    </service>
+
     <service verb="run" noun="RobotArmTrajectoryPlanner">
         <description>
             Run a 6-DOF robot TCP waypoint planner using an ONNX model (ONNX Runtime, through the TrajectoryGenerator
@@ -331,6 +368,10 @@ along with this software (see the LICENSE.md file). If not, see
                 <description>6 TCP pose values [X,Y,Z,A,B,C] — goal pose in the same space used by the PLC.</description>
             </parameter>
             <parameter name="trajectoryName" type="String" default-value=""/>
+            <parameter name="durationMicros" type="Long" default-value="1000000">
+                <description>Duration of the planned movement, in microseconds; the waypoints are spread evenly over it
+                    (get#WaypointTimes).</description>
+            </parameter>
         </in-parameters>
         <out-parameters>
             <parameter name="mathModelRunId"/>
@@ -375,7 +416,7 @@ along with this software (see the LICENSE.md file). If not, see
                     const runRef = ec.entity.find("moqui.math.MathModelRun").condition("mathModelRunId", runId).one()
                     if (runRef) {
                         runRef.set("endDate", ec.user.nowTimestamp)
-                        runRef.set("runningTimeMillis", Date.now() - t0)
+                        runRef.set("runningTimeMicros", (Date.now() - t0) * 1000)
                         runRef.set("hasError", "Y")
                         runRef.set("errors", error && error.message ? error.message : String(error))
                         runRef.update()
@@ -385,7 +426,19 @@ along with this software (see the LICENSE.md file). If not, see
             ]]></script>
             <set field="waypoints" from="inference.waypoints"/>
             <set field="waypointCount" from="inference.waypointCount"/>
-            <set field="inferenceLatencyMs" from="inference.inferenceLatencyMs || 0"/>
+            <set field="inferenceLatencyMicros" from="inference.inferenceLatencyMicros || 0"/>
+            <service-call name="moqui.device.TrajectoryPlannerServices.get#WaypointTimes" out-map="timing"
+                in-map="{waypointCount, durationMicros}"/>
+            <if condition="ec.message.hasError()">
+                <entity-find-one entity-name="moqui.math.MathModelRun" value-field="runRef">
+                    <field-map field-name="mathModelRunId" from="runId"/></entity-find-one>
+                <set field="runRef.endDate" from="ec.user.nowTimestamp"/>
+                <set field="runRef.runningTimeMicros" from="(Date.now() - t0) * 1000"/>
+                <set field="runRef.hasError" value="Y"/>
+                <set field="runRef.errors" from="ec.message.errorsString"/>
+                <entity-update value-field="runRef"/>
+                <return/>
+            </if>
 
             <set field="trajectoryLabel" from="trajectoryLabel || 'AI Trajectory ' + runId"/>
             <set field="approximatedFunctionFields" from="{vectorSpaceEnumId: 'EngTcpPose6Dof', codomainTypeEnumId: 'AfctVector',
@@ -405,7 +458,6 @@ along with this software (see the LICENSE.md file). If not, see
             <entity-make-value entity-name="moqui.math.Trajectory" value-field="trajectoryValue" map="trajectoryFields"/>
             <entity-create value-field="trajectoryValue"/>
 
-            <set field="stepMs" from="waypointCount > 1 ? 1000.0 / (waypointCount - 1) : 0.0"/>
             <set field="waypointIndex" from="0" type="Integer"/>
             <iterate list="waypoints" entry="waypoint">
                 <set field="waypointVectorFields" from="{vectorTypeEnumId: 'VtOrdinary', purposeEnumId: 'VpPosition', dimension: 6}"/>
@@ -438,7 +490,7 @@ along with this software (see the LICENSE.md file). If not, see
                 <entity-create value-field="pathPointValue"/>
 
                 <set field="trajectoryPointFields" from="{approximatedFunctionId: approximatedFunctionId,
-                    approximatedFunctionSampleId: sampleId, pointTimeOffsetMillis: waypointIndex * stepMs}"/>
+                    approximatedFunctionSampleId: sampleId, pointTimeOffsetMicros: timing.times[waypointIndex]}"/>
                 <entity-make-value entity-name="moqui.math.TrajectoryPoint" value-field="trajectoryPointValue" map="trajectoryPointFields"/>
                 <entity-create value-field="trajectoryPointValue"/>
 
@@ -495,13 +547,13 @@ along with this software (see the LICENSE.md file). If not, see
                 <field-map field-name="mathModelRunId" from="runId"/>
             </entity-find-one>
             <set field="runRef.endDate" from="ec.user.nowTimestamp"/>
-            <set field="runRef.runningTimeMillis" from="elapsed"/>
+            <set field="runRef.runningTimeMicros" from="elapsed * 1000"/>
             <set field="runRef.approximatedFunctionId" from="approximatedFunctionId"/>
             <set field="runRef.results" from="resultsJson"/>
             <entity-update value-field="runRef"/>
 
             <set field="perfFields" from="{mathModelRunId: runId, totalDurationSec: totalDurationSec,
-                inferenceLatencyMs: inferenceLatencyMs, throughputSamplesSec: waypointCount / totalDurationSec}"/>
+                inferenceLatencyMicros: inferenceLatencyMicros, throughputSamplesSec: waypointCount / totalDurationSec}"/>
             <entity-make-value entity-name="moqui.math.MathModelPerf" value-field="perfValue" map="perfFields"/>
             <entity-sequenced-id-primary value-field="perfValue"/>
             <entity-create value-field="perfValue"/>

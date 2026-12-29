@@ -31,9 +31,9 @@ Grant of Patent License.
     <moqui.math.ParametricPathPoint approximatedFunctionId="TestPlcTrajectory01" approximatedFunctionSampleId="TestPlcTrajPt1" tolerance="10.0"/>
     <moqui.math.ParametricPathPoint approximatedFunctionId="TestPlcTrajectory01" approximatedFunctionSampleId="TestPlcTrajPt2"/>
     <moqui.math.TrajectoryPoint approximatedFunctionId="TestPlcTrajectory01" approximatedFunctionSampleId="TestPlcTrajPt1"
-            isBreakPoint="N" pointTimeOffsetMillis="500.0"/>
+            isBreakPoint="N" pointTimeOffsetMicros="500000"/>
     <moqui.math.TrajectoryPoint approximatedFunctionId="TestPlcTrajectory01" approximatedFunctionSampleId="TestPlcTrajPt2"
-            isBreakPoint="Y" pointTimeOffsetMillis="1000.0"/>
+            isBreakPoint="Y" pointTimeOffsetMicros="1000500"/>
     <moqui.device.DeviceConfig deviceConfigId="TestPlcTrajectoryConfig1" configName="Test PLC Trajectory Config"
             deviceTypeEnumId="DtPLC" approximatedFunctionId="TestPlcTrajectory01"/>
     <moqui.device.DeviceRuleSet deviceRuleSetId="TestPlcTrajectoryRuleSet1" ruleSetName="TestPlcTrajectoryRuleSet"
