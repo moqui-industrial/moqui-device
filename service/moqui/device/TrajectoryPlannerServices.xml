@@ -298,7 +298,9 @@ along with this software (see the LICENSE.md file). If not, see
             The planned time of each of N waypoints spread evenly over a movement of D microseconds:
             t_i = round(i * D / (N - 1)), so t_0 = 0 and t_(N-1) = D exactly, with no error that adds up along the
             path. One waypoint is at 0. Refused: no waypoint, a duration that is not a positive whole number of
-            microseconds, and more steps than microseconds (N - 1 > D), where two waypoints would share an instant.
+            microseconds, more steps than microseconds (N - 1 > D), where two waypoints would share an instant, and
+            more waypoints than moqui-device@trajectory-waypoint-max, checked before any list is made. The rounding is
+            done in whole numbers, floor((2iD + N - 1) / (2(N - 1))), so no product is ever rounded as a float.
             The movement duration has nothing to do with the time the inference took.
         </description>
         <in-parameters>
@@ -311,18 +313,20 @@ along with this software (see the LICENSE.md file). If not, see
         <actions>
             <script><![CDATA[
                 const n = Number(waypointCount), d = Number(durationMicros)
+                const max = Number(ec.factory.getConfValue('moqui-device@trajectory-waypoint-max') || 100000)
                 const waypointTimes = (() => {
                     if (!Number.isSafeInteger(n) || n < 1)
                         return ec.message.addError(`No waypoint to place in time: the waypoint count is ${waypointCount}`)
+                    if (n > max)
+                        return ec.message.addError(`${n} waypoints are more than the ${max} of moqui-device@trajectory-waypoint-max`)
                     if (!Number.isSafeInteger(d) || d <= 0)
                         return ec.message.addError(`The movement duration is ${durationMicros} µs: it must be a positive whole number of microseconds`)
                     if (n - 1 > d)
                         return ec.message.addError(`${n} waypoints do not fit in ${d} µs: two of them would share an instant`)
                     if (n === 1) return [0]
-                    // i * d is exact while (n - 1) * d stays below 2^53
-                    if (!Number.isSafeInteger((n - 1) * d))
-                        return ec.message.addError(`${n} waypoints over ${d} µs exceed the exact integer range`)
-                    return Array.from({length: n}, (_, k) => Math.round(k * d / (n - 1)))
+                    // round(k·d/m) = floor((2kd + m) / 2m) in whole numbers; every result is at most d, a safe integer
+                    const m = BigInt(n - 1), bd = BigInt(d)
+                    return Array.from({length: n}, (_, k) => Number((2n * BigInt(k) * bd + m) / (2n * m)))
                 })()
             ]]></script>
             <if condition="ec.message.hasError()"><return/></if>
@@ -345,7 +349,8 @@ along with this software (see the LICENSE.md file). If not, see
                 ApproximatedFunction            — parent function container
                 ParametricPath                  — path-level metadata
                 Trajectory                      — time-tagged motion
-                ApproximatedFunctionSample      — one sample per waypoint
+                ApproximatedFunctionSample      — one sample per waypoint, sequenceNum 1..N (the recipe export
+                                                  writes it at Trajectory.points[sequenceNum - 1])
                 ParametricPathPoint             — path point per sample
                 TrajectoryPoint                 — time offset per sample
                 MathModelRun                    — execution record
@@ -477,8 +482,8 @@ along with this software (see the LICENSE.md file). If not, see
                 </iterate>
 
                 <set field="sampleTypeEnumId" from="waypointIndex == 0 ? 'AfstStartPoint' : (waypointIndex == (waypointCount - 1) ? 'AfstEndPoint' : 'AfstWaypoint')"/>
-                <set field="sampleFields" from="{approximatedFunctionId: approximatedFunctionId, sampleCode: 'WP' + String(waypointIndex).padStart(4, '0'),
-                    sampleName: 'Waypoint ' + waypointIndex, sequenceNum: waypointIndex, sampleTypeEnumId: sampleTypeEnumId,
+                <set field="sampleFields" from="{approximatedFunctionId: approximatedFunctionId, sampleCode: 'WP' + String(waypointIndex + 1).padStart(4, '0'),
+                    sampleName: 'Waypoint ' + (waypointIndex + 1), sequenceNum: waypointIndex + 1, sampleTypeEnumId: sampleTypeEnumId,
                     sampleVectorId: waypointVectorId}"/>
                 <entity-make-value entity-name="moqui.math.ApproximatedFunctionSample" value-field="sampleValue" map="sampleFields"/>
                 <entity-sequenced-id-secondary value-field="sampleValue"/>

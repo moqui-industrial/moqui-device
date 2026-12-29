@@ -292,6 +292,56 @@ feature("OpenVLA errors do not produce a success response", {
 })
 
 const WT = "moqui.device.TrajectoryPlannerServices.get#WaypointTimes"
+feature("a trajectory of the ONNX planner renders as a recipe as it was saved", {
+    ignore: !System.getProperty("trajectory_native_test"),
+    when() {
+        // A1 the samples of the planner reach the recipe export untouched: one-based, in order, every point
+        const result = call("moqui.device.TrajectoryPlannerServices.run#RobotArmTrajectoryPlanner",
+            {mathModelId: "TrjPlannerMlp6DofV1", startPose: [0, 0, 0, 0, 0, 0], goalPose: [1, 2, 3, 0, 0, 0]})
+        const functionId = result.approximatedFunctionId
+        const samples = ec.entity.find("moqui.math.ApproximatedFunctionSample").condition("approximatedFunctionId", functionId)
+            .orderBy("sequenceNum").list().map(s => s)
+        const coordinate = (vectorId, k) => String(ec.entity.find("moqui.math.VectorComponent").condition("vectorId", vectorId)
+            .condition("dimensionIndex", k).one().realValue)
+        const time = sampleId => String(ec.entity.find("moqui.math.TrajectoryPoint").condition("approximatedFunctionId", functionId)
+            .condition("approximatedFunctionSampleId", sampleId).one().pointTimeOffsetMicros)
+        const create = (entityName, fields) => ec.entity.makeValue(entityName).setAll(fields).create()
+        create("moqui.device.DeviceConfig", {deviceConfigId: "TestPlannerRecipeConfig", configName: "Planner recipe",
+            deviceTypeEnumId: "DtPLC", approximatedFunctionId: functionId})
+        create("moqui.device.DeviceRuleSet", {deviceRuleSetId: "TestPlannerRecipeRuleSet", ruleSetName: "PlannerRecipe",
+            purposeEnumId: "DrspProcess", deviceId: "VIRTUAL_PLC_01"})
+        create("moqui.device.DeviceRule", {deviceRuleId: "TestPlannerRecipeRule", deviceRuleSetId: "TestPlannerRecipeRuleSet",
+            deviceConfigId: "TestPlannerRecipeConfig", deviceId: "VIRTUAL_PLC_01", ruleTypeEnumId: "DrtApplyConfig",
+            ruleName: "Apply the planned trajectory", priority: 1})
+        const files = call("moqui.device.DeviceServices.get#DeviceConfigExportFiles", {deviceRuleSetId: "TestPlannerRecipeRuleSet"}).files
+        const lines = Object.fromEntries(files[0].content.split("\n").filter(l => l.includes(":=")).map(l => l.split(":=")))
+        const first = samples[0], last = samples[samples.length - 1]
+        return {
+            files: files.length, lines, n: samples.length, functionId,
+            sequences: samples.map(s => Number(s.sequenceNum)),
+            firstX: coordinate(first.sampleVectorId, 0), lastZ: coordinate(last.sampleVectorId, 2),
+            firstCode: first.sampleCode, lastType: last.sampleTypeEnumId, firstType: first.sampleTypeEnumId,
+            middleTimes: samples.map(s => time(s.approximatedFunctionSampleId)),
+            pointIndexes: Object.keys(lines).filter(k => /^Trajectory\.points\[\d+\]\.sequenceNum$/.test(k))
+                .map(k => Number(k.match(/\[(\d+)\]/)[1])).sort((a, b) => a - b)
+        }
+    },
+    then(out) {
+        out.files == 1
+        out.sequences.every((s, i) => s == i + 1)
+        out.firstCode == "WP0001" && out.firstType == "AfstStartPoint" && out.lastType == "AfstEndPoint"
+        out.lines["Trajectory.trajectoryId"] == out.functionId
+        out.lines["Trajectory.pointCount"] == String(out.n)
+        out.pointIndexes.join(",") == out.sequences.map(s => s - 1).join(",")
+        out.lines["Trajectory.points[0].sequenceNum"] == "1"
+        Number(out.lines["Trajectory.points[0].pos.v[0]"]) == Number(out.firstX)
+        Number(out.lines[`Trajectory.points[${out.n - 1}].pos.v[2]`]) == Number(out.lastZ)
+        out.lines["Trajectory.points[0].timeOffsetMs"] == "0"
+        out.lines[`Trajectory.points[${out.n - 1}].timeOffsetMs`] == "1000"
+        out.middleTimes[out.n - 1] == "1000000"
+    }
+})
+
 feature("waypoints are spread over the movement in whole microseconds, ending exactly at its duration", {
     when() {
         const times = (n, d = 1000000) => call(WT, {waypointCount: n, durationMicros: d}).times.map(Number)
@@ -315,6 +365,21 @@ feature("waypoints are spread over the movement in whole microseconds, ending ex
     }
 })
 
+feature("waypoint times are rounded in whole numbers, exact past 2^53", {
+    when() {
+        // A3 k·D = 7205759403792792 is past 2^53: a float division gives 1441151880758559, the exact value ends in 8
+        const t = call(WT, {waypointCount: 6, durationMicros: 1801439850948198}).times.map(String)
+        const half = call(WT, {waypointCount: 3, durationMicros: 3}).times.map(Number)
+        return {t, half}
+    },
+    then(out) {
+        out.t[4] == "1441151880758558"
+        out.t[5] == "1801439850948198" && out.t[0] == "0"
+        // a half rounds up, as Math.round did: 1.5 gives 2
+        out.half.join(",") == "0,2,3"
+    }
+})
+
 feature("waypoint times are refused when no waypoint, no duration or too little resolution", {
     allowMessageErrors: true,
     when() {
@@ -322,9 +387,12 @@ feature("waypoint times are refused when no waypoint, no duration or too little 
         const refused = (n, d) => {
             try { return failure(() => call(WT, {waypointCount: n, durationMicros: d})) } finally { ec.message.clearErrors() }
         }
-        return {none: refused(0, 1000000), zero: refused(2, 0), negative: refused(2, -5), tight: refused(5, 3)}
+        return {none: refused(0, 1000000), zero: refused(2, 0), negative: refused(2, -5), tight: refused(5, 3),
+            // A3 more waypoints than trajectory-waypoint-max: refused before any list is made
+            many: refused(100001, 1000000000)}
     },
     then(out) {
+        out.many.includes("trajectory-waypoint-max")
         out.none.includes("No waypoint")
         out.zero.includes("positive whole number") && out.negative.includes("positive whole number")
         out.tight.includes("do not fit in 3 µs")
