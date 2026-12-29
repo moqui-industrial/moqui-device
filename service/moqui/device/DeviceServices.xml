@@ -236,7 +236,8 @@ along with this software (see the LICENSE.md file). If not, see
             Trajectory.pointCount and, for each TrajectoryPoint (index sequenceNum - 1),
             Trajectory.points[i].pos.v[d] (VectorComponent.realValue), .sequenceNum, .timeOffsetMs, .isBreakPoint,
             .hasBlendingOverride, .bufferMode and .transitionMode (from blendingEnumId), .blendingMode
-            (ParametricPathPoint.tolerance).
+            (ParametricPathPoint.tolerance). A point with a breakDurationMicros other than 0 is refused: the recipe has
+            no field for a timed pause, and the duration is never dropped silently.
         </description>
         <in-parameters>
             <parameter name="deviceRuleSetId" required="true"/>

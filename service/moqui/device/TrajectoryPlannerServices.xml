@@ -299,7 +299,8 @@ along with this software (see the LICENSE.md file). If not, see
             t_i = round(i * D / (N - 1)), so t_0 = 0 and t_(N-1) = D exactly, with no error that adds up along the
             path. One waypoint is at 0. Refused: no waypoint, a duration that is not a positive whole number of
             microseconds, more steps than microseconds (N - 1 > D), where two waypoints would share an instant, and
-            more waypoints than moqui-device@trajectory-waypoint-max, checked before any list is made. The rounding is
+            more waypoints than moqui-device@trajectory-waypoint-max, checked before any list is made. That limit is read from
+            the conf only, with no default in the code: missing, not a number, fractional, zero or negative, it is an error. The rounding is
             done in whole numbers, floor((2iD + N - 1) / (2(N - 1))), so no product is ever rounded as a float.
             The movement duration has nothing to do with the time the inference took.
         </description>
@@ -313,8 +314,12 @@ along with this software (see the LICENSE.md file). If not, see
         <actions>
             <script><![CDATA[
                 const n = Number(waypointCount), d = Number(durationMicros)
-                const max = Number(ec.factory.getConfValue('moqui-device@trajectory-waypoint-max') || 100000)
+                const maxConf = ec.factory.getConfValue('moqui-device@trajectory-waypoint-max')
+                const max = maxConf == null || String(maxConf).trim() === '' ? NaN : Number(maxConf)
                 const waypointTimes = (() => {
+                    // the limit comes from MoquiConf.xml only: a missing or wrong value would switch it off
+                    if (!Number.isSafeInteger(max) || max < 1)
+                        return ec.message.addError(`moqui-device@trajectory-waypoint-max is ${maxConf == null ? 'not set' : `"${maxConf}"`}: it must be a whole number of 1 or more`)
                     if (!Number.isSafeInteger(n) || n < 1)
                         return ec.message.addError(`No waypoint to place in time: the waypoint count is ${waypointCount}`)
                     if (n > max)

@@ -222,7 +222,8 @@ function recipeName(parameter, def, deviceName, deviceTypeEnumId) {
     return alias || deviceName + "." + def.parameterName
 }
 
-// The trajectory lines of the approximated function of a DeviceConfig; false when a sample has no one-based sequence.
+// The trajectory lines of the approximated function of a DeviceConfig; false when a sample has no one-based sequence
+// or a point pauses for a time (breakDurationMicros), which the recipe cannot carry.
 function trajectoryLines(functionId, g) {
     g.lines.push(["Trajectory.trajectoryId", String(functionId)])
     for (const point of list(ec.entity.find("moqui.math.TrajectoryPoint").condition("approximatedFunctionId", functionId))) {
@@ -235,6 +236,14 @@ function trajectoryLines(functionId, g) {
         const sequenceNum = toNumber(sample.sequenceNum)
         if (!Number.isInteger(sequenceNum) || sequenceNum < 1) {
             ec.message.addError("Trajectory recipe samples require positive one-based sequence numbers.")
+            return false
+        }
+        // D12 the recipe has no field for a timed pause: a pause with a duration is refused, never exported as a bare
+        // break point that would lose the duration
+        const pause = toNumber(point.breakDurationMicros)
+        if (pause != null && pause !== 0) {
+            ec.message.addError(`Trajectory point ${point.approximatedFunctionSampleId} pauses ${point.breakDurationMicros} µs: ` +
+                "the PLC recipe has no field for a timed pause, so it is not exported.")
             return false
         }
         g.pointCount++

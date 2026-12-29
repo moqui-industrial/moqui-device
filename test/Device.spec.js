@@ -84,6 +84,28 @@ feature("a rule set renders as one recipe file per priority", {
     }
 })
 
+feature("a trajectory point that pauses for a time is refused by the recipe export, not cut to a break point", {
+    allowMessageErrors: true,
+    when() {
+        // D12 the PLC recipe has isBreakPoint but no duration: a timed pause must not lose its duration
+        const point = () => ec.entity.find("moqui.math.TrajectoryPoint")
+            .condition("approximatedFunctionId", "TestPlcTrajectory01").condition("approximatedFunctionSampleId", "TestPlcTrajPt2").one()
+        const value = point()
+        const before = value.breakDurationMicros
+        value.set("breakDurationMicros", 250000); value.update()
+        try {
+            return {message: failure(() => call("moqui.device.DeviceServices.get#DeviceConfigExportFiles", {deviceRuleSetId: "TestPlcTrajectoryRuleSet1"}))}
+        } finally {
+            ec.message.clearErrors()
+            const back = point(); back.set("breakDurationMicros", before); back.update()
+        }
+    },
+    then(out) {
+        out.message.includes("TestPlcTrajPt2 pauses 250000 µs")
+        out.message.includes("no field for a timed pause")
+    }
+})
+
 feature("a rule set with a trajectory renders the trajectory points of the former gateway export", {
     when() {
         return call("moqui.device.DeviceServices.get#DeviceConfigExportFiles", {deviceRuleSetId: "TestPlcTrajectoryRuleSet1"})
@@ -377,6 +399,27 @@ feature("waypoint times are rounded in whole numbers, exact past 2^53", {
         out.t[5] == "1801439850948198" && out.t[0] == "0"
         // a half rounds up, as Math.round did: 1.5 gives 2
         out.half.join(",") == "0,2,3"
+    }
+})
+
+feature("a waypoint limit that is not a whole number of 1 or more is refused, not switched off", {
+    allowMessageErrors: true,
+    when() {
+        // A10 the limit comes from the conf only: each wrong value refuses the call instead of lifting the limit
+        const SEL = "moqui-device@trajectory-waypoint-max"
+        const tried = (limit, n) => withConf(SEL, limit, () => {
+            try { return failure(() => call(WT, {waypointCount: n, durationMicros: 1000})) } finally { ec.message.clearErrors() }
+        })
+        const passed = withConf(SEL, "2", () => call(WT, {waypointCount: 2, durationMicros: 1000}).times.join(","))
+        return {bad: tried("bad", 3), blank: tried("", 3), half: tried("2.5", 3), zero: tried("0", 3),
+            negative: tried("-3", 3), over: tried("2", 3), passed}
+    },
+    then(out) {
+        out.bad.includes('is "bad"') && out.bad.includes("whole number of 1 or more")
+        out.blank.includes("whole number of 1 or more")
+        out.half.includes('"2.5"') && out.zero.includes('"0"') && out.negative.includes('"-3"')
+        out.over.includes("more than the 2 of moqui-device@trajectory-waypoint-max")
+        out.passed == "0,1000"
     }
 })
 
