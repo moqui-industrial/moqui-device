@@ -290,11 +290,17 @@ mod onnx {
         used: u64,
     }
 
+    /// The process's one ONNX Runtime environment (ort allows one), made at the first model loaded; the library is the
+    /// one `ORT_DYLIB_PATH` names.
+    fn environment() -> Result<&'static ort::environment::Environment, String> {
+        static ENVIRONMENT: std::sync::OnceLock<Result<ort::environment::Environment, String>> = std::sync::OnceLock::new();
+        ENVIRONMENT.get_or_init(|| ort::init().build().map_err(|error| error.to_string())).as_ref().map_err(Clone::clone)
+    }
+
     fn load(path: &Path) -> Result<Session, String> {
-        Session::builder()
-            .and_then(|builder| builder.with_intra_threads(1))
-            .and_then(|builder| builder.commit_from_file(path))
-            .map_err(|error| error.to_string())
+        let builder = Session::builder(environment()?).map_err(|error| error.to_string())?;
+        let mut builder = builder.with_intra_threads(1).map_err(|error| error.to_string())?;
+        builder.commit_from_file(path).map_err(|error| error.to_string())
     }
 
     /// The size and time of the model file and of its external data file, which change when either is replaced.
@@ -395,14 +401,14 @@ mod onnx {
 
     fn run(session: &mut Session, input: &[f32]) -> Result<(Vec<f32>, u64), String> {
         let input_name = session
-            .inputs
+            .inputs()
             .first()
-            .map(|input| input.name.clone())
+            .map(|input| input.name().to_string())
             .ok_or_else(|| "the model has no input".to_string())?;
         let output_name = session
-            .outputs
+            .outputs()
             .first()
-            .map(|output| output.name.clone())
+            .map(|output| output.name().to_string())
             .ok_or_else(|| "the model has no output".to_string())?;
         let tensor = Tensor::from_array(([1usize, input.len()], input.to_vec())).map_err(|error| error.to_string())?;
         let started = std::time::Instant::now();
