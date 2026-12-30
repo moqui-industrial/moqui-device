@@ -49,24 +49,11 @@ function unavailable(what, id) {
 
 // ---- reads
 
-function find(entityName) {
-    return ec.entity.find(entityName).disableAuthz()
-}
+const { find, one, blank, textOrNull: text } = ec.resource.script("component://framework/service/org/moqui/ScriptLib.js")
 
-function one(entityName, conditions) {
-    return find(entityName).condition(conditions).one()
-}
-
-function rows(query) {
+// the rows of a query, as an array
+function listOf(query) {
     return Array.from(query.list())
-}
-
-function blank(value) {
-    return value == null || String(value).trim() === ""
-}
-
-function text(value) {
-    return blank(value) ? null : String(value).trim()
 }
 
 // the description of each id, read in one query
@@ -74,7 +61,7 @@ function descriptions(entityName, keyField, ids) {
     const wanted = Array.from(new Set(ids.filter(id => !blank(id))))
     const found = {}
     if (!wanted.length) return found
-    for (const row of rows(find(entityName).condition(keyField, "in", wanted).selectField(keyField + ",description"))) {
+    for (const row of listOf(find(entityName).condition(keyField, "in", wanted).selectField(keyField + ",description"))) {
         found[row[keyField]] = row.description || row[keyField]
     }
     return found
@@ -85,7 +72,7 @@ function names(entityName, keyField, nameField, ids) {
     const wanted = Array.from(new Set(ids.filter(id => !blank(id))))
     const found = {}
     if (!wanted.length) return found
-    for (const row of rows(find(entityName).condition(keyField, "in", wanted).selectField(keyField + "," + nameField))) {
+    for (const row of listOf(find(entityName).condition(keyField, "in", wanted).selectField(keyField + "," + nameField))) {
         found[row[keyField]] = row[nameField] || row[keyField]
     }
     return found
@@ -118,12 +105,12 @@ function statusColor(statusId) {
 }
 
 // a page of a query: the rows of the page and the paging fields of a form-list, named after the list
-function page(query, listName, parameters, defaultSize = 20) {
+function listPage(query, listName, parameters, defaultSize = 20) {
     const pageSize = Math.max(1, Math.min(100, Number(parameters.pageSize || defaultSize)))
     const count = query.count()
     const maxIndex = Math.max(0, Math.ceil(count / pageSize) - 1)
     const pageIndex = Math.max(0, Math.min(maxIndex, Number(parameters.pageIndex || 0)))
-    const list = rows(query.offset(pageIndex * pageSize).limit(pageSize))
+    const list = listOf(query.offset(pageIndex * pageSize).limit(pageSize))
     return {
         list,
         paging: {
@@ -178,7 +165,7 @@ function home() {
     }
     const downQuery = find("moqui.device.DeviceGroupMember").condition("statusId", "in", DOWN_MEMBER_STATUSES)
     counts.membersDown = downQuery.count()
-    const down = rows(downQuery.orderBy("deviceId,sequenceNum,memberDeviceId").limit(10))
+    const down = listOf(downQuery.orderBy("deviceId,sequenceNum,memberDeviceId").limit(10))
     return {counts, membersDown: memberRows(down)}
 }
 
@@ -287,11 +274,11 @@ function findDevices(p) {
     const column = order.substring(prefix.length)
     const field = column === "name" ? (groups ? "groupName" : "deviceName") : DEVICE_ORDER_FIELDS[column]
     query.orderBy(field ? [prefix.replace("+", "") + field, "deviceId"] : groups ? "^groupName,deviceId" : "^deviceName,deviceId")
-    const {list, paging} = page(query, "deviceList", p)
+    const {list, paging} = listPage(query, "deviceList", p)
     const result = deviceRows(list)
     if (groups && result.length) {
         const counts = {}
-        for (const member of rows(find("moqui.device.DeviceGroupMember").condition("deviceId", "in", result.map(row => row.deviceId))
+        for (const member of listOf(find("moqui.device.DeviceGroupMember").condition("deviceId", "in", result.map(row => row.deviceId))
                 .selectField("deviceId,memberDeviceId"))) {
             counts[member.deviceId] = (counts[member.deviceId] || 0) + 1
         }
@@ -305,7 +292,7 @@ function deviceNameMap(ids) {
     const wanted = Array.from(new Set(ids.filter(id => !blank(id))))
     const found = {}
     if (!wanted.length) return found
-    for (const row of rows(find("moqui.device.DeviceDetail").condition("deviceId", "in", wanted))) {
+    for (const row of listOf(find("moqui.device.DeviceDetail").condition("deviceId", "in", wanted))) {
         found[row.deviceId] = row.deviceName || row.groupName || row.deviceId
     }
     return found
@@ -315,7 +302,7 @@ function memberRows(members) {
     const deviceNames = deviceNameMap(members.flatMap(row => [row.deviceId, row.memberDeviceId]))
     const groupIds = new Set(
         members.length
-            ? rows(find("moqui.device.DeviceGroup").condition("deviceId", "in", members.map(row => row.memberDeviceId)).selectField("deviceId"))
+            ? listOf(find("moqui.device.DeviceGroup").condition("deviceId", "in", members.map(row => row.memberDeviceId)).selectField("deviceId"))
                   .map(row => row.deviceId)
             : []
     )
@@ -343,7 +330,7 @@ function memberRows(members) {
 function controllerPurposes() {
     const found = [CONTROLLER_PURPOSE]
     for (let index = 0; index < found.length; index++) {
-        for (const row of rows(find("moqui.basic.Enumeration").condition("parentEnumId", found[index]).selectField("enumId"))) {
+        for (const row of listOf(find("moqui.basic.Enumeration").condition("parentEnumId", found[index]).selectField("enumId"))) {
             if (!found.includes(row.enumId)) found.push(row.enumId)
         }
     }
@@ -352,7 +339,7 @@ function controllerPurposes() {
 
 // a group's controller: the first member, by sequence, with a controller purpose that is a physical device and not out of service
 function groupController(groupId) {
-    const candidates = rows(
+    const candidates = listOf(
         find("moqui.device.DeviceGroupMember")
             .condition("deviceId", groupId)
             .condition("purposeEnumId", "in", controllerPurposes())
@@ -391,7 +378,7 @@ function getDevice(p) {
     }
     const groupsOf = isGroup
         ? []
-        : memberRows(rows(find("moqui.device.DeviceGroupMember").condition("memberDeviceId", p.deviceId).orderBy("deviceId")))
+        : memberRows(listOf(find("moqui.device.DeviceGroupMember").condition("memberDeviceId", p.deviceId).orderBy("deviceId")))
     const record = Object.assign({}, row, {
         isGroup,
         description: device.description || null,
@@ -434,7 +421,7 @@ function findMembers(p) {
     const query = find("moqui.device.DeviceGroupMember").condition("deviceId", p.deviceId).orderBy("sequenceNum,memberDeviceId")
     if (text(p.purposeEnumId)) query.condition("purposeEnumId", text(p.purposeEnumId))
     if (text(p.statusId)) query.condition("statusId", text(p.statusId))
-    const {list, paging} = page(query, "memberList", p, 50)
+    const {list, paging} = listPage(query, "memberList", p, 50)
     return Object.assign({memberList: memberRows(list)}, paging)
 }
 
@@ -447,7 +434,7 @@ function findParameters(p) {
     if (text(p.deviceId)) {
         deviceRecord(p.deviceId)
         // a group's parameters are its own and those of its members
-        const memberIds = rows(find("moqui.device.DeviceGroupMember").condition("deviceId", p.deviceId).selectField("memberDeviceId"))
+        const memberIds = listOf(find("moqui.device.DeviceGroupMember").condition("deviceId", p.deviceId).selectField("memberDeviceId"))
             .map(row => row.memberDeviceId)
         withDevice = memberIds.length > 0
         query.condition("deviceId", "in", [p.deviceId].concat(memberIds))
@@ -461,7 +448,7 @@ function findParameters(p) {
     if (term) query.condition(textCondition(term, ["parameterCode", "parameterName", "parameterAlias", "parameterId", "description"]))
     for (const field of PARAMETER_EQUAL_FILTERS) if (text(p[field])) query.condition(field, text(p[field]))
     query.orderBy(withDevice ? "deviceId,sequenceNum,parameterCode,parameterId" : "sequenceNum,parameterCode,parameterId")
-    const {list, paging} = page(query, "parameterList", p, 25)
+    const {list, paging} = listPage(query, "parameterList", p, 25)
     const enums = enumTexts(
         list.flatMap(row => [row.parameterTypeEnumId, row.parameterEnumId, row.purposeEnumId, row.groupEnumId, row.classEnumId,
             row.permissionEnumId, row.uomTypeEnumId])
@@ -518,7 +505,7 @@ function numericParameterTypes(ids) {
     const numeric = new Set()
     const wanted = Array.from(new Set(ids.filter(id => !blank(id))))
     if (!wanted.length) return numeric
-    for (const row of rows(find("moqui.basic.Enumeration").condition("enumId", "in", wanted).selectField("enumId,parentEnumId"))) {
+    for (const row of listOf(find("moqui.basic.Enumeration").condition("enumId", "in", wanted).selectField("enumId,parentEnumId"))) {
         if (row.enumId === "PtNumber" || row.parentEnumId === "PtNumber" || String(row.enumId).startsWith("PtNumber")) numeric.add(row.enumId)
     }
     return numeric
@@ -578,7 +565,7 @@ function findConfigs(p) {
         if (text(p[field])) query.condition(field, text(p[field]))
     }
     query.orderBy("^configName,deviceConfigId")
-    const {list, paging} = page(query, "configList", p)
+    const {list, paging} = listPage(query, "configList", p)
     return Object.assign({configList: configRows(list)}, paging)
 }
 
@@ -638,7 +625,7 @@ function findProcesses(p) {
     if (text(p.purposeEnumId)) query.condition("purposeEnumId", p.purposeEnumId)
     if (text(p.parentRuleSetId)) query.condition("parentRuleSetId", text(p.parentRuleSetId))
     query.orderBy("sequenceNum,^ruleSetName,deviceRuleSetId")
-    const {list, paging} = page(query, "processList", p)
+    const {list, paging} = listPage(query, "processList", p)
     return Object.assign({processList: processRows(list)}, paging)
 }
 
@@ -647,7 +634,7 @@ function getProcess(p) {
     const process = one("moqui.device.DeviceRuleSet", {deviceRuleSetId: p.deviceRuleSetId})
     if (!process) throw unavailable("Process", p.deviceRuleSetId)
     const [row] = processRows([process])
-    const all = rows(find("moqui.device.DeviceRule").condition("deviceRuleSetId", p.deviceRuleSetId).orderBy("priority,fromDate,deviceRuleId"))
+    const all = listOf(find("moqui.device.DeviceRule").condition("deviceRuleSetId", p.deviceRuleSetId).orderBy("priority,fromDate,deviceRuleId"))
     // each task followed by its parts, at any depth (a part whose parent is not in the process is a task of its own)
     const tasks = []
     const levels = {}
@@ -664,7 +651,7 @@ function getProcess(p) {
     const types = enumTexts(tasks.map(task => task.ruleTypeEnumId))
     const configNames = names("moqui.device.DeviceConfig", "deviceConfigId", "configName", tasks.map(task => task.deviceConfigId))
     const deviceNames = deviceNameMap(tasks.map(task => task.deviceId))
-    const running = rows(find("moqui.device.DeviceDetail").condition("deviceRuleSetId", p.deviceRuleSetId).orderBy("deviceId").limit(50))
+    const running = listOf(find("moqui.device.DeviceDetail").condition("deviceRuleSetId", p.deviceRuleSetId).orderBy("deviceId").limit(50))
     return {
         process: Object.assign(row, {
             ruleSetName: process.ruleSetName || null,
@@ -771,7 +758,7 @@ const MAX_POINTS = 5000
 function loggedDevices(deviceId) {
     const ids = [deviceId]
     for (let index = 0; index < ids.length; index++) {
-        for (const row of rows(find("moqui.device.DeviceGroupMember").condition("deviceId", ids[index]).selectField("memberDeviceId"))) {
+        for (const row of listOf(find("moqui.device.DeviceGroupMember").condition("deviceId", ids[index]).selectField("memberDeviceId"))) {
             if (!ids.includes(row.memberDeviceId)) ids.push(row.memberDeviceId)
         }
     }
@@ -788,7 +775,7 @@ function observability(p) {
     const hours = OBSERVABILITY_RANGES[range]
     const since = hours == null ? null : new Date(ec.user.timestampMillis(ec.user.nowTimestamp) - hours * 3600000)
     // the parameters of these devices that have a log, the selected one first in the choice
-    const parameters = rows(find("moqui.math.ParameterDetail").condition("deviceId", "in", deviceIds).orderBy("deviceId,sequenceNum,parameterCode"))
+    const parameters = listOf(find("moqui.math.ParameterDetail").condition("deviceId", "in", deviceIds).orderBy("deviceId,sequenceNum,parameterCode"))
     const logged = []
     for (const parameter of parameters) {
         if (find("moqui.math.ParameterLog").condition("parameterId", parameter.parameterId).limit(1).count()) logged.push(parameter)
@@ -810,7 +797,7 @@ function observability(p) {
         const parameter = logged.find(row => row.parameterId === parameterId)
         const query = find("moqui.math.ParameterLog").condition("parameterId", parameterId)
         if (since) query.condition("observedDate", "greater-equals", since)
-        const points = rows(query.orderBy("-observedDate").limit(MAX_POINTS)).reverse()
+        const points = listOf(query.orderBy("-observedDate").limit(MAX_POINTS)).reverse()
         pointCount = points.length
         const values = points.map(point => toNumber(point.numericValue))
         const label = parameter.parameterName || parameter.parameterCode
@@ -840,7 +827,7 @@ function observability(p) {
     const logQuery = find("moqui.device.DeviceLog").condition("deviceId", "in", deviceIds)
     if (since) logQuery.condition("observedDate", "greater-equals", since)
     logQuery.orderBy("-observedDate,-sequenceNum")
-    const {list, paging} = page(logQuery, "deviceLogList", p, 20)
+    const {list, paging} = listPage(logQuery, "deviceLogList", p, 20)
     const logNames = deviceNameMap(list.map(row => row.deviceId))
     const deviceLogList = list.map(row => ({
         deviceLogId: row.deviceLogId,
@@ -857,12 +844,12 @@ function observability(p) {
 function contentList(p) {
     const can = require("read")
     deviceRecord(p.deviceId)
-    const list = rows(find("moqui.device.DeviceContent").condition("deviceId", p.deviceId).orderBy("-contentDate,deviceContentId").limit(100))
+    const list = listOf(find("moqui.device.DeviceContent").condition("deviceId", p.deviceId).orderBy("-contentDate,deviceContentId").limit(100))
     const types = enumTexts(list.map(row => row.contentTypeEnumId))
     const users = {}
     const userIds = list.map(row => row.userId).filter(Boolean)
     if (userIds.length) {
-        for (const user of rows(find("moqui.security.UserAccount").condition("userId", "in", userIds).selectField("userId,username,userFullName"))) {
+        for (const user of listOf(find("moqui.security.UserAccount").condition("userId", "in", userIds).selectField("userId,username,userFullName"))) {
             users[user.userId] = user.userFullName || user.username
         }
     }
@@ -915,7 +902,7 @@ function deleteContent(p) {
 function syncRequestName(deviceId) {
     const bySuffix = deviceId + REQUEST_SUFFIXES.syncParameters
     if (one("moqui.device.DeviceRequest", {requestName: bySuffix})) return bySuffix
-    const fallback = rows(find("moqui.device.DeviceRequest")
+    const fallback = listOf(find("moqui.device.DeviceRequest")
         .condition({deviceId, requestTypeEnumId: "DrtWrite", purposeEnumId: "DrpControl"})
         .conditionDate("fromDate", "thruDate", null)
         .orderBy("priority,sequenceNum,requestName").limit(1))[0]
@@ -943,7 +930,7 @@ function operatedDevice(deviceId) {
 function taskTree(task) {
     const tree = [task]
     for (let index = 0; index < tree.length; index++) {
-        for (const part of rows(find("moqui.device.DeviceRule").condition("parentRuleId", tree[index].deviceRuleId).orderBy("priority,deviceRuleId"))) {
+        for (const part of listOf(find("moqui.device.DeviceRule").condition("parentRuleId", tree[index].deviceRuleId).orderBy("priority,deviceRuleId"))) {
             if (part.deviceRuleSetId === task.deviceRuleSetId && !tree.some(rule => rule.deviceRuleId === part.deviceRuleId)) tree.push(part)
         }
     }
@@ -984,7 +971,7 @@ function applyTask(p) {
     if (exportReq && (exportReq.connectionId || ec.factory.getConfValue("moqui-device@config-export-location")
             || ec.factory.getConfValue("moqui-device@config-export-location-2"))) {
         const minPriority = task.priority == null ? 0 : Number(task.priority)
-        const rules = rows(find("moqui.device.DeviceRule")
+        const rules = listOf(find("moqui.device.DeviceRule")
             .condition("deviceRuleSetId", p.deviceRuleSetId)
             .condition("parentRuleId", null)
             .conditionDate("fromDate", "thruDate", null)
@@ -1039,7 +1026,7 @@ function enumChoices(enumTypeId) {
         const query = find("moqui.basic.Enumeration").condition("enumTypeId", enumTypeId)
         if (term) query.condition(textCondition(term, ["description", "enumId"]))
         return {
-            options: rows(query.orderBy("sequenceNum,description").limit(CHOICE_LIMIT)).map(row => ({value: row.enumId, label: row.description || row.enumId})),
+            options: listOf(query.orderBy("sequenceNum,description").limit(CHOICE_LIMIT)).map(row => ({value: row.enumId, label: row.description || row.enumId})),
             label: id => {
                 const row = one("moqui.basic.Enumeration", {enumId: id})
                 return row && row.enumTypeId === enumTypeId ? row.description || id : null
@@ -1053,7 +1040,7 @@ const choiceSources = {
         const query = find("moqui.device.DeviceDetail")
         if (term) query.condition(textCondition(term, ["deviceId", "deviceName", "groupName"]))
         return {
-            options: rows(query.orderBy("deviceId").limit(CHOICE_LIMIT))
+            options: listOf(query.orderBy("deviceId").limit(CHOICE_LIMIT))
                 .filter(row => row.deviceName || row.groupName)
                 .map(row => ({value: row.deviceId, label: (row.deviceName || row.groupName) + " · " + row.deviceId})),
             label: id => {
@@ -1069,7 +1056,7 @@ const choiceSources = {
         if (text(p.deviceId)) {
             const ids = [p.deviceId]
             for (let i = 0; i < ids.length; i++) {
-                for (const m of rows(find("moqui.device.DeviceGroupMember").condition("memberDeviceId", ids[i]))) {
+                for (const m of listOf(find("moqui.device.DeviceGroupMember").condition("memberDeviceId", ids[i]))) {
                     if (!ids.includes(m.deviceId)) ids.push(m.deviceId)
                 }
             }
@@ -1078,7 +1065,7 @@ const choiceSources = {
         }
         if (term) query.condition(textCondition(term, ["deviceRuleSetId", "ruleSetName"]))
         return {
-            options: rows(query.orderBy("sequenceNum,^ruleSetName").limit(CHOICE_LIMIT))
+            options: listOf(query.orderBy("sequenceNum,^ruleSetName").limit(CHOICE_LIMIT))
                 .map(row => ({value: row.deviceRuleSetId, label: row.ruleSetName || row.deviceRuleSetId})),
             label: id => {
                 const row = one("moqui.device.DeviceRuleSet", {deviceRuleSetId: id})
@@ -1093,7 +1080,7 @@ const choiceSources = {
             const query = find("moqui.device.DeviceRule").condition("deviceRuleSetId", p.deviceRuleSetId).conditionDate("fromDate", "thruDate", null)
             if (term) query.condition(textCondition(term, ["deviceRuleId", "ruleName"]))
             query.condition("parentRuleId", null)
-            for (const row of rows(query.orderBy("priority,^ruleName").limit(CHOICE_LIMIT))) {
+            for (const row of listOf(query.orderBy("priority,^ruleName").limit(CHOICE_LIMIT))) {
                 if (p.deviceId && !taskRunsOn(row, p.deviceId)) continue
                 options.push({value: row.deviceRuleId, label: (row.priority != null ? row.priority + " · " : "") + (row.ruleName || row.deviceRuleId)})
             }
@@ -1110,7 +1097,7 @@ const choiceSources = {
         const query = find("moqui.device.DeviceConfig")
         if (term) query.condition(textCondition(term, ["deviceConfigId", "configName"]))
         return {
-            options: rows(query.orderBy("^configName,deviceConfigId").limit(CHOICE_LIMIT))
+            options: listOf(query.orderBy("^configName,deviceConfigId").limit(CHOICE_LIMIT))
                 .map(row => ({value: row.deviceConfigId, label: (row.configName || row.deviceConfigId) + " · " + row.deviceConfigId})),
             label: id => {
                 const row = one("moqui.device.DeviceConfig", {deviceConfigId: id})
@@ -1123,7 +1110,7 @@ const choiceSources = {
         const query = find("moqui.math.Trajectory")
         if (term) query.condition(textCondition(term, ["approximatedFunctionId"]))
         return {
-            options: rows(query.orderBy("approximatedFunctionId").limit(CHOICE_LIMIT))
+            options: listOf(query.orderBy("approximatedFunctionId").limit(CHOICE_LIMIT))
                 .map(row => ({value: row.approximatedFunctionId, label: row.approximatedFunctionId})),
             label: id => (one("moqui.math.Trajectory", {approximatedFunctionId: id}) ? id : null)
         }
@@ -1136,7 +1123,7 @@ const choiceSources = {
         const query = find("moqui.basic.StatusType")
         if (term) query.condition(textCondition(term, ["description", "statusTypeId"]))
         return {
-            options: rows(query.orderBy("description").limit(CHOICE_LIMIT)).map(row => ({value: row.statusTypeId, label: row.description || row.statusTypeId})),
+            options: listOf(query.orderBy("description").limit(CHOICE_LIMIT)).map(row => ({value: row.statusTypeId, label: row.description || row.statusTypeId})),
             label: id => {
                 const row = one("moqui.basic.StatusType", {statusTypeId: id})
                 return row ? row.description || id : null
@@ -1147,7 +1134,7 @@ const choiceSources = {
         const query = find("moqui.basic.StatusFlow")
         if (term) query.condition(textCondition(term, ["description", "statusFlowId"]))
         return {
-            options: rows(query.orderBy("description").limit(CHOICE_LIMIT)).map(row => ({value: row.statusFlowId, label: row.description || row.statusFlowId})),
+            options: listOf(query.orderBy("description").limit(CHOICE_LIMIT)).map(row => ({value: row.statusFlowId, label: row.description || row.statusFlowId})),
             label: id => {
                 const row = one("moqui.basic.StatusFlow", {statusFlowId: id})
                 return row ? row.description || id : null
@@ -1159,7 +1146,7 @@ const choiceSources = {
         const query = find("moqui.basic.StatusItem").condition("statusTypeId", "DeviceGroupMemberStatus")
         if (term) query.condition(textCondition(term, ["description", "statusId"]))
         return {
-            options: rows(query.orderBy("sequenceNum").limit(CHOICE_LIMIT)).map(row => ({value: row.statusId, label: row.description || row.statusId})),
+            options: listOf(query.orderBy("sequenceNum").limit(CHOICE_LIMIT)).map(row => ({value: row.statusId, label: row.description || row.statusId})),
             label: id => {
                 const row = one("moqui.basic.StatusItem", {statusId: id})
                 return row && row.statusTypeId === "DeviceGroupMemberStatus" ? row.description || id : null
@@ -1178,7 +1165,7 @@ const choiceSources = {
         if (term) query.condition(textCondition(term, ["description", "statusId"]))
         const label = row => row.description + " · " + (row.statusTypeId === "DeviceBasicStatus" ? "basic" : "advanced")
         return {
-            options: rows(query.orderBy("statusTypeId,sequenceNum").limit(CHOICE_LIMIT)).map(row => ({value: row.statusId, label: label(row)})),
+            options: listOf(query.orderBy("statusTypeId,sequenceNum").limit(CHOICE_LIMIT)).map(row => ({value: row.statusId, label: label(row)})),
             label: id => {
                 const row = one("moqui.basic.StatusItem", {statusId: id})
                 return row ? label(row) : null

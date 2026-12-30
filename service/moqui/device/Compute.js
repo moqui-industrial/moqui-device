@@ -19,9 +19,7 @@ function tsMillis(ts) {
     return Number(ec.user.timestampMillis(ts))
 }
 
-function nowMs() {
-    return tsMillis(ec.user.nowTimestamp)
-}
+const { nowMillis: nowMs } = ec.resource.script("component://framework/service/org/moqui/ScriptLib.js")
 
 function confVal(key, requiredDesc) {
     const v = ec.factory && typeof ec.factory.getConfValue === "function"
